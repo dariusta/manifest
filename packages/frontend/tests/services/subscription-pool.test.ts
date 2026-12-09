@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { moveLabel, poolGroups, type PoolConnection } from '../../src/services/subscription-pool.js';
+import {
+  dropSlotFor,
+  moveLabel,
+  poolGroups,
+  reorderAtSlot,
+  type PoolConnection,
+} from '../../src/services/subscription-pool.js';
 
 const connection = (overrides: Partial<PoolConnection> = {}): PoolConnection => ({
   provider: 'anthropic',
@@ -34,6 +40,25 @@ describe('poolGroups', () => {
       ['anthropic', ['victor', 'ada']],
       ['openai', ['early', 'late']],
     ]);
+  });
+});
+
+describe('dropSlotFor', () => {
+  it('picks the gap before the card under the pointer and ignores a no-op gap', () => {
+    expect(dropSlotFor(1, 1, [])).toBeNull();
+    expect(dropSlotFor(1, 1, [10, 50])).toBe(0);
+    expect(dropSlotFor(80, 0, [10, 50])).toBe(2);
+    expect(dropSlotFor(30, 0, [10, 50])).toBeNull();
+  });
+});
+
+describe('reorderAtSlot', () => {
+  it('moves a card into a drop gap and refuses a no-op or an out-of-range slot', () => {
+    expect(reorderAtSlot(['victor', 'ada', 'lin'], 2, 0)).toEqual(['lin', 'victor', 'ada']);
+    expect(reorderAtSlot(['victor', 'ada'], 0, 0)).toBeNull();
+    expect(reorderAtSlot(['victor', 'ada'], 0, 1)).toBeNull();
+    expect(reorderAtSlot(['victor'], 0, 4)).toBeNull();
+    expect(reorderAtSlot([], 0, 0)).toBeNull();
   });
 });
 

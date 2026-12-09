@@ -47,17 +47,13 @@ const Help = lazyReload(() => import('./pages/Help.jsx'));
 const FreeModels = lazyReload(() => import('./pages/FreeModels.jsx'));
 const ConnectProvider = lazyReload(() => import('./pages/ConnectProvider.jsx'));
 const Subscriptions = lazyReload(() => import('./pages/providers/Subscriptions.jsx'));
+const Pool = lazyReload(() => import('./pages/providers/Pool.jsx'));
 const Byok = lazyReload(() => import('./pages/providers/Byok.jsx'));
 const LocalProviders = lazyReload(() => import('./pages/providers/Local.jsx'));
 const ConnectionDetail = lazyReload(() => import('./pages/providers/ConnectionDetail.jsx'));
 const PlanUsage = lazyReload(() => import('./pages/providers/PlanUsage.jsx'));
 const McpServer = lazyReload(() => import('./pages/integrations/McpServer.jsx'));
 const Cli = lazyReload(() => import('./pages/integrations/Cli.jsx'));
-
-
-
-
-
 
 const GuestLayout: ParentComponent = (props) => (
   <GuestGuard>
@@ -106,6 +102,7 @@ render(
           <Route path="/workspaces" component={WorkspaceMembers} />
           <Route path="/playground" component={Playground} />
           <Route path="/providers/subscriptions" component={Subscriptions} />
+          <Route path="/providers/pool" component={Pool} />
           <Route path="/providers/usage-based" component={Byok} />
           <Route path="/providers/local" component={LocalProviders} />
           <Route path="/providers/plan-usage" component={PlanUsage} />

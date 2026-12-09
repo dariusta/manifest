@@ -97,7 +97,7 @@ Sign in to OpenCode Go, copy your API key, and paste it into Manifest. Model dis
 
 ## Several subscriptions for one provider
 
-Connect each account as its own named connection (for example `victor` and `ada`). On the Subscriptions page, a provider with two or more connections shows a pool:
+Connect each account as its own named connection (for example `victor` and `ada`). The Pool page, next to Subscriptions, shows a provider once it has two or more connections:
 
 - **Off** (the default) always uses the first connection. Other accounts are used only when a route pins them by name. This stays off until you turn it on, so an unassigned plan is never drained by accident.
 - **Backups** keeps the first connection as primary. If that attempt fails, Manifest tries the next connections in the order you set, then any cross-provider fallbacks.

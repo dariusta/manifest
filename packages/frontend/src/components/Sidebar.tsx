@@ -139,6 +139,14 @@ const Sidebar: Component<SidebarProps> = (props) => {
       >
         Subscriptions
       </A>
+      <A
+        href="/providers/pool"
+        class="sidebar__link"
+        classList={{ active: isGlobalActive('/providers/pool') }}
+        aria-current={isGlobalActive('/providers/pool') ? 'page' : undefined}
+      >
+        Pool
+      </A>
 
       {/* Integrations: surfaces that drive Manifest from outside the dashboard.
           The "New" pills are a showcase device, not structure — delete the two

@@ -6,6 +6,7 @@ const listSubscriptionPools = vi.fn();
 const setSubscriptionPool = vi.fn();
 const reorderSubscriptionConnections = vi.fn();
 const toastError = vi.fn();
+const toastSuccess = vi.fn();
 
 vi.mock('../../src/services/api/subscription-pools.js', () => ({
   listSubscriptionPools: (...args: unknown[]) => listSubscriptionPools(...args),
@@ -13,7 +14,13 @@ vi.mock('../../src/services/api/subscription-pools.js', () => ({
   reorderSubscriptionConnections: (...args: unknown[]) => reorderSubscriptionConnections(...args),
 }));
 vi.mock('../../src/services/toast-store.js', () => ({
-  toast: { error: (...args: unknown[]) => toastError(...args), success: vi.fn() },
+  toast: {
+    error: (...args: unknown[]) => toastError(...args),
+    success: (...args: unknown[]) => toastSuccess(...args),
+  },
+}));
+vi.mock('../../src/components/ProviderIcon.jsx', () => ({
+  providerIcon: () => <span data-testid="provider-icon" />,
 }));
 
 import SubscriptionPoolPanel from '../../src/components/SubscriptionPoolPanel.jsx';
@@ -41,6 +48,7 @@ describe('SubscriptionPoolPanel', () => {
     setSubscriptionPool.mockReset();
     reorderSubscriptionConnections.mockReset();
     toastError.mockReset();
+    toastSuccess.mockReset();
     listSubscriptionPools.mockResolvedValue({
       pools: [{ provider: 'anthropic', mode: 'failover' }],
     });
@@ -56,16 +64,18 @@ describe('SubscriptionPoolPanel', () => {
         onChanged={() => undefined}
       />
     ));
-    expect(screen.queryByLabelText('Subscription pools')).toBeNull();
+    expect(screen.queryByText('Primary')).toBeNull();
     expect(listSubscriptionPools).not.toHaveBeenCalled();
   });
 
-  it('saves a mode and reorders, using the provider id when no display name is passed', async () => {
+  it('shows the fallback chain and saves a mode, using the provider id when unnamed', async () => {
     const onChanged = vi.fn();
     render(() => (
       <SubscriptionPoolPanel connections={connections()} names={{}} onChanged={onChanged} />
     ));
     expect(await screen.findByText('anthropic')).toBeTruthy();
+    expect(screen.getByText('Primary')).toBeTruthy();
+    expect(screen.getByText('Backup')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Backups' }).getAttribute('aria-pressed')).toBe(
       'true',
     );
@@ -73,15 +83,30 @@ describe('SubscriptionPoolPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cycle' }));
     await waitFor(() => expect(setSubscriptionPool).toHaveBeenCalledWith('anthropic', 'cycle'));
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
+  });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Move victor down' }));
+  it('reorders by moving a backup earlier in the chain', async () => {
+    const onChanged = vi.fn();
+    const { container } = render(() => (
+      <SubscriptionPoolPanel
+        connections={connections()}
+        names={{ anthropic: 'Anthropic' }}
+        onChanged={onChanged}
+      />
+    ));
+    expect(await screen.findByText('Anthropic')).toBeTruthy();
+    const list = container.querySelector('.fallback-list') as HTMLElement;
+    fireEvent.dragStart(container.querySelectorAll('.fallback-list__card')[1]!);
+    fireEvent.dragOver(list, { clientY: 1 });
+    fireEvent.drop(list, { clientY: 1 });
+    fireEvent.dragEnd(list);
+    fireEvent.click(screen.getByRole('button', { name: 'Move ada earlier' }));
+
     await waitFor(() =>
       expect(reorderSubscriptionConnections).toHaveBeenCalledWith('anthropic', ['ada', 'victor']),
     );
-
-    fireEvent.click(screen.getByRole('button', { name: 'Move victor up' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Move ada down' }));
-    expect(reorderSubscriptionConnections).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith('Pool order updated'));
+    expect(onChanged).toHaveBeenCalled();
   });
 
   it('reports a save or reorder failure, including a non-Error throw', async () => {
@@ -105,9 +130,9 @@ describe('SubscriptionPoolPanel', () => {
       expect(toastError).toHaveBeenCalledWith('Could not save the subscription pool'),
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Move victor down' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Move ada earlier' }));
     await waitFor(() => expect(toastError).toHaveBeenCalledWith('order down'));
-    fireEvent.click(screen.getByRole('button', { name: 'Move ada up' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Move ada earlier' }));
     await waitFor(() => expect(toastError).toHaveBeenCalledWith('Could not reorder connections'));
   });
 });

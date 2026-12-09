@@ -164,7 +164,7 @@ describe('Sidebar — global nav links', () => {
     const links = Array.from(container.querySelectorAll('a.sidebar__link')).map((a) =>
       a.getAttribute('href'),
     );
-    expect(links).toEqual(['/overview', '/messages', '/harnesses', '/providers/local', '/providers/usage-based', '/providers/subscriptions', '/providers/plan-usage', '/integrations/mcp', '/integrations/cli', '/playground']);
+    expect(links).toEqual(['/overview', '/messages', '/harnesses', '/providers/local', '/providers/usage-based', '/providers/subscriptions', '/providers/pool', '/providers/plan-usage', '/integrations/mcp', '/integrations/cli', '/playground']);
   });
 
   it('hides the MCP entry when the backend runs without the MCP server', async () => {
