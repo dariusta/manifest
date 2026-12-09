@@ -1,4 +1,4 @@
-import { Injectable, Logger, HttpStatus, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, HttpStatus, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ResolveService } from '../resolve/resolve.service';
 import { ModelDiscoveryService } from '../../model-discovery/model-discovery.service';
@@ -263,7 +263,11 @@ export class ProxyService {
     private readonly modelParamsService: AgentModelParamsService,
     private readonly providerParamSpecs: ProviderParamSpecService,
     private readonly autofixService: AutofixService,
-    @Optional() private readonly subscriptionPools: SubscriptionPoolService | null = null,
+    // Explicit token: `X | null` is emitted as `Object`, which Nest cannot
+    // resolve, and @Optional() would then silently inject null.
+    @Optional()
+    @Inject(SubscriptionPoolService)
+    private readonly subscriptionPools: SubscriptionPoolService | null = null,
   ) {}
 
   async proxyRequest(opts: ProxyRequestOptions): Promise<ProxyResult> {

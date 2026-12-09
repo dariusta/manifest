@@ -65,7 +65,11 @@ export class TenantProvidersController {
     // Optional + last so positional test constructions keep working; Nest
     // injects the global TenantCacheService in production.
     @Optional() private readonly tenantCache: TenantCacheService | null = null,
-    @Optional() private readonly subscriptionPools: SubscriptionPoolService | null = null,
+    // Explicit token: `X | null` is emitted as `Object`, which Nest cannot
+    // resolve, and @Optional() would then silently inject null (a live 503).
+    @Optional()
+    @Inject(SubscriptionPoolService)
+    private readonly subscriptionPools: SubscriptionPoolService | null = null,
   ) {}
 
   private poolService(): SubscriptionPoolService {
