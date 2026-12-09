@@ -238,7 +238,35 @@ describe('ModelDiscoveryService', () => {
       expect(providerRepo.update).not.toHaveBeenCalled();
     });
 
-    it('still lets other providers fall back to external catalogs', async () => {
+    it('keeps a non-OpenAI snapshot when its live fetch comes back empty', async () => {
+      // The daily sweep now touches every connection: an expired key or a
+      // provider outage must not overwrite a catalog with models the key may
+      // not grant.
+      mockModelsDevSync.getModelsForProvider.mockReturnValue([
+        {
+          id: 'claude-opus-9',
+          name: 'Claude Opus 9',
+          contextWindow: 1000000,
+          inputPricePerToken: 0.001,
+          outputPricePerToken: 0.002,
+        },
+      ]);
+      const previous = [makeModel({ id: 'claude-sonnet-5', provider: 'anthropic' })];
+      const provider = makeProvider({ provider: 'anthropic', cached_models: previous });
+      fetcher.fetch.mockResolvedValue([]);
+
+      const discovered = await service.discoverModels(provider);
+
+      expect(discovered).toBe(previous);
+      expect(provider.cached_models).toBe(previous);
+      expect(mockModelsDevSync.getModelsForProvider).not.toHaveBeenCalled();
+      expect(mockPricingSync.getAll).not.toHaveBeenCalled();
+      expect(providerRepo.update).not.toHaveBeenCalled();
+      // Not stamped as fresh, so the next daily run retries it.
+      expect(provider.models_fetched_at).toBeNull();
+    });
+
+    it('still falls back to external catalogs when there is no previous snapshot', async () => {
       mockModelsDevSync.getModelsForProvider.mockReturnValue([
         {
           id: 'deepseek-v4-pro',
@@ -248,10 +276,8 @@ describe('ModelDiscoveryService', () => {
           outputPricePerToken: 0.002,
         },
       ]);
-      const provider = makeProvider({
-        provider: 'deepseek',
-        cached_models: [makeModel({ id: 'deepseek-v3', provider: 'deepseek' })],
-      });
+      const provider = makeProvider({ provider: 'deepseek', cached_models: null });
+      fetcher.fetch.mockResolvedValue([]);
 
       const discovered = await service.discoverModels(provider);
 

@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, IsNull, LessThan, Repository } from 'typeorm';
+import { DataSource, IsNull, LessThan, Like, Not, Repository } from 'typeorm';
 import { TenantProvider } from '../entities/tenant-provider.entity';
 import { ModelDiscoveryService } from './model-discovery.service';
 
@@ -10,7 +10,14 @@ import { ModelDiscoveryService } from './model-discovery.service';
 export const SCHEDULED_REFRESH_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 
 const REFRESH_CONCURRENCY = 4;
-const REFRESH_LOCK_KEY = 4011987;
+/**
+ * Advisory-lock key for the daily catalog sweep. Distinct from every other
+ * lock in the backend (migration 4011985, recording retention 4011986,
+ * re-encryption 4011987, backfills 1792000000, agent-usage rollup 1802700000,
+ * setup 9001) so an unrelated pass can never cancel this sweep, or be skipped
+ * because this sweep is running.
+ */
+export const REFRESH_LOCK_KEY = 4011988;
 const TRY_LOCK_SQL = 'SELECT pg_try_advisory_lock($1::bigint) AS acquired';
 const UNLOCK_SQL = 'SELECT pg_advisory_unlock($1::bigint)';
 
@@ -23,10 +30,6 @@ const UNLOCK_SQL = 'SELECT pg_advisory_unlock($1::bigint)';
 export class ScheduledModelRefreshService {
   private readonly logger = new Logger(ScheduledModelRefreshService.name);
   private readonly dbPoolMax: number;
-  // A refresh that keeps failing (expired OAuth token, revoked key) leaves
-  // models_fetched_at untouched; remembering the attempt stops this process
-  // from retrying that row on every run.
-  private readonly lastAttemptAt = new Map<string, number>();
 
   constructor(
     @InjectRepository(TenantProvider)
@@ -86,18 +89,21 @@ export class ScheduledModelRefreshService {
 
   private async findDue(now: number): Promise<TenantProvider[]> {
     const cutoff = now - SCHEDULED_REFRESH_MAX_AGE_MS;
-    for (const [id, attemptedAt] of this.lastAttemptAt) {
-      if (attemptedAt <= cutoff) this.lastAttemptAt.delete(id);
-    }
+    // Custom-provider rows have no fetcher config and no key to decrypt: their
+    // catalogs live on `custom_providers`, entered by hand. They are excluded
+    // from the query, and skipped again in-process if one still arrives, so the
+    // sweep never logs a missing-fetcher warning or attempts a decrypt for them.
     const stale = await this.providerRepo.find({
       where: [
-        { is_active: true, models_fetched_at: LessThan(new Date(cutoff).toISOString()) },
-        { is_active: true, models_fetched_at: IsNull() },
+        {
+          is_active: true,
+          models_fetched_at: LessThan(new Date(cutoff).toISOString()),
+          provider: Not(Like('custom:%')),
+        },
+        { is_active: true, models_fetched_at: IsNull(), provider: Not(Like('custom:%')) },
       ],
     });
-    const due = stale.filter((p) => !this.lastAttemptAt.has(p.id));
-    for (const p of due) this.lastAttemptAt.set(p.id, now);
-    return due;
+    return stale.filter((p) => !p.provider.startsWith('custom:'));
   }
 
   private async refresh(provider: TenantProvider): Promise<void> {

@@ -1,11 +1,13 @@
 import { Logger } from '@nestjs/common';
 import { CronExpression } from '@nestjs/schedule';
-import { IsNull, LessThan } from 'typeorm';
+import { IsNull, LessThan, Like, Not } from 'typeorm';
 import {
+  REFRESH_LOCK_KEY,
   SCHEDULED_REFRESH_MAX_AGE_MS,
   ScheduledModelRefreshService,
 } from './scheduled-model-refresh.service';
 import { TenantProvider } from '../entities/tenant-provider.entity';
+import { REENCRYPTION_ADVISORY_LOCK_KEY } from '../database/secret-reencryption.service';
 
 const NOW = Date.parse('2026-10-23T12:00:00.000Z');
 
@@ -74,18 +76,42 @@ describe('ScheduledModelRefreshService', () => {
     const cutoff = new Date(NOW - SCHEDULED_REFRESH_MAX_AGE_MS).toISOString();
     expect(providerRepo.find).toHaveBeenCalledWith({
       where: [
-        { is_active: true, models_fetched_at: LessThan(cutoff) },
-        { is_active: true, models_fetched_at: IsNull() },
+        { is_active: true, models_fetched_at: LessThan(cutoff), provider: Not(Like('custom:%')) },
+        { is_active: true, models_fetched_at: IsNull(), provider: Not(Like('custom:%')) },
       ],
     });
     const clauses = providerRepo.find.mock.calls[0][0].where as Array<Record<string, unknown>>;
     expect(clauses.length).toBeGreaterThan(0);
-    expect(clauses.every((clause) => !('provider' in clause))).toBe(true);
+    // Every provider except custom ones is due; no provider allow-list remains.
+    expect(clauses.every((clause) => 'provider' in clause)).toBe(true);
     expect(discovery.discoverModels).toHaveBeenCalledWith(stale);
     expect(discovery.discoverModels).toHaveBeenCalledWith(never);
     expect(log).toHaveBeenCalledWith('Scheduled model refresh attempted 2 provider catalog(s)');
-    expect(query).toHaveBeenCalledWith('SELECT pg_advisory_unlock($1::bigint)', [4011987]);
+    expect(query).toHaveBeenCalledWith('SELECT pg_advisory_unlock($1::bigint)', [REFRESH_LOCK_KEY]);
     expect(release).toHaveBeenCalled();
+  });
+
+  it('never returns a custom-provider row, so its catalog is not decrypted daily', async () => {
+    const custom = makeProvider('custom', {
+      provider: 'custom:2f0d1c7a-6b4e-4c1a-9f2a-1d3b5c7e9a11',
+      auth_type: 'api_key',
+    });
+    providerRepo.find.mockResolvedValue([custom]);
+
+    await expect(service.refreshStaleCatalogs(NOW)).resolves.toBe(0);
+
+    expect(discovery.discoverModels).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it('holds its own advisory lock, distinct from the boot-time re-encryption lock', async () => {
+    expect(REFRESH_LOCK_KEY).not.toBe(REENCRYPTION_ADVISORY_LOCK_KEY);
+
+    await service.refreshStaleCatalogs(NOW);
+
+    expect(query).toHaveBeenCalledWith('SELECT pg_try_advisory_lock($1::bigint) AS acquired', [
+      REFRESH_LOCK_KEY,
+    ]);
   });
 
   it('runs once daily after the models.dev sync instead of every hour', () => {
@@ -123,7 +149,7 @@ describe('ScheduledModelRefreshService', () => {
     expect(peak).toBe(4);
   });
 
-  it('does not retry a failing catalog on every run, but does once the window passes', async () => {
+  it('retries a known-broken catalog on the next daily run', async () => {
     const broken = makeProvider('broken');
     providerRepo.find.mockResolvedValue([broken]);
     discovery.discoverModels.mockRejectedValue(new Error('401 token expired'));
@@ -133,8 +159,9 @@ describe('ScheduledModelRefreshService', () => {
       'Scheduled model refresh failed for openai (tenant tenant-broken): 401 token expired',
     );
 
-    await expect(service.refreshStaleCatalogs(NOW + 60 * 60 * 1000)).resolves.toBe(0);
-    await expect(service.refreshStaleCatalogs(NOW + SCHEDULED_REFRESH_MAX_AGE_MS)).resolves.toBe(1);
+    // A row that keeps failing leaves models_fetched_at untouched, so the next
+    // run picks it up again — a fixed key must be able to recover.
+    await expect(service.refreshStaleCatalogs(NOW + 24 * 60 * 60 * 1000)).resolves.toBe(1);
     expect(discovery.discoverModels).toHaveBeenCalledTimes(2);
   });
 
@@ -187,10 +214,9 @@ describe('ScheduledModelRefreshService', () => {
     await expect(service.refreshStaleCatalogs(NOW)).resolves.toBe(0);
 
     expect(providerRepo.find).not.toHaveBeenCalled();
-    expect(query).not.toHaveBeenCalledWith(
-      expect.stringContaining('pg_advisory_unlock'),
-      [4011987],
-    );
+    expect(query).not.toHaveBeenCalledWith(expect.stringContaining('pg_advisory_unlock'), [
+      REFRESH_LOCK_KEY,
+    ]);
     expect(release).toHaveBeenCalled();
   });
 
@@ -205,7 +231,7 @@ describe('ScheduledModelRefreshService', () => {
     await expect(service.refreshStaleCatalogs(NOW)).resolves.toBe(0);
 
     expect(error).toHaveBeenCalledWith('Scheduled model refresh failed: connection reset');
-    expect(query).toHaveBeenCalledWith('SELECT pg_advisory_unlock($1::bigint)', [4011987]);
+    expect(query).toHaveBeenCalledWith('SELECT pg_advisory_unlock($1::bigint)', [REFRESH_LOCK_KEY]);
   });
 
   it('reports non-Error run failures', async () => {

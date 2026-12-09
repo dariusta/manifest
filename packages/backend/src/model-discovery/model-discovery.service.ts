@@ -70,19 +70,16 @@ function modelsDevModelIdPrefix(providerId: string): string | undefined {
 }
 
 /**
- * Providers whose native `/models` catalog is authoritative and kept fresh by
- * ScheduledModelRefreshService. When that catalog comes back empty (outage,
- * expired token) the previous live snapshot is kept: a curated list or an
- * external catalog that lags a new launch must not replace it.
+ * A connection whose native `/models` catalog comes back empty (outage,
+ * expired token, revoked key) keeps its previous snapshot. The daily sweep
+ * re-discovers every connection, so this applies to every provider: a curated
+ * list or an external catalog that lags a new launch must not replace a live
+ * snapshot, and — worse — must not overwrite it with models the connection's
+ * key may not grant. A connection with no previous snapshot has nothing to
+ * lose, so it still falls back to the curated / models.dev / OpenRouter lists.
  */
-export const LIVE_CATALOG_PROVIDERS: ReadonlySet<string> = new Set(['openai']);
-
-function keepsPreviousLiveSnapshot(provider: TenantProvider): boolean {
-  return (
-    LIVE_CATALOG_PROVIDERS.has(provider.provider.toLowerCase()) &&
-    Array.isArray(provider.cached_models) &&
-    provider.cached_models.length > 0
-  );
+function keepsPreviousSnapshot(provider: TenantProvider): boolean {
+  return Array.isArray(provider.cached_models) && provider.cached_models.length > 0;
 }
 
 function prefersModelsDevCatalog(providerId: string): boolean {
@@ -309,7 +306,7 @@ export class ModelDiscoveryService {
 
       // An empty live catalog leaves raw empty so the empty-result guard
       // below keeps the previous snapshot instead of a fallback.
-      const keepPreviousSnapshot = raw.length === 0 && keepsPreviousLiveSnapshot(provider);
+      const keepPreviousSnapshot = raw.length === 0 && keepsPreviousSnapshot(provider);
 
       // Subscription providers whose `/models` endpoint either does not
       // exist (CodeAssist) or returns more than the subscription tier
