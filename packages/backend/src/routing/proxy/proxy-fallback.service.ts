@@ -300,6 +300,34 @@ export class ProxyFallbackService {
         )) as AuthType;
       }
       const model = normalizeProviderModel(provider, requestedModel);
+      // A route we already know is cooling down must not pay for key selection
+      // or an OAuth unwrap. The local skip still keeps the chain moving.
+      const coolingSkip = this.skipCoolingDownRoute({
+        agentId,
+        provider,
+        model,
+        authType,
+        providerKeyLabel,
+        startProviderAttempt,
+      });
+      if (coolingSkip) {
+        this.logger.debug(
+          `Fallback ${i}: cooling down model=${model} provider=${provider} — not resolving credentials`,
+        );
+        failures.push({
+          model,
+          provider,
+          fallbackIndex: i,
+          status: coolingSkip.response.status,
+          errorBody: await coolingSkip.response.text(),
+          authType,
+          tenantProviderId: null,
+          keyLabel: providerKeyLabel,
+          attempt: coolingSkip.attempt,
+          providerCallStarted: false,
+        });
+        continue;
+      }
       // Same credential resolution as primary (select key + OAuth unwrap).
       const credentials = await resolveRouteCredentials(this.routeCredentialDeps(), {
         agentId,
@@ -682,7 +710,6 @@ export class ProxyFallbackService {
     }
   }
 
-
   private async bufferNonStreamBody(
     forward: ForwardResult,
     opts: { stream?: boolean; signal?: AbortSignal; provider: string; model: string },
@@ -785,6 +812,38 @@ export class ProxyFallbackService {
         isChatGpt: false,
       };
     }
+  }
+
+  /**
+   * A local 429 for a route that is already cooling down, or null when it is
+   * not. Callers use this before credential resolution so a dead route does
+   * not pay for key selection or an OAuth unwrap.
+   */
+  skipCoolingDownRoute(opts: {
+    agentId?: string;
+    provider: string;
+    model: string;
+    authType?: string;
+    providerKeyLabel?: string;
+    tenantProviderId?: string | null;
+    startProviderAttempt?: StartProviderAttempt;
+  }): ForwardResult | null {
+    const expiresAt = this.getActiveRateLimitCooldown(opts as ForwardProviderOptions);
+    if (!expiresAt) return null;
+    return this.buildLocalSkipForward(
+      {
+        provider: opts.provider,
+        model: opts.model,
+        authType: opts.authType,
+        providerKeyLabel: opts.providerKeyLabel,
+        tenantProviderId: opts.tenantProviderId ?? null,
+        startProviderAttempt: opts.startProviderAttempt,
+      } as ForwardProviderOptions,
+      429,
+      `Provider route temporarily cooling down after an upstream 429: ` +
+        `${opts.provider}/${opts.model}`,
+      expiresAt,
+    );
   }
 
   private getActiveRateLimitCooldown(opts: ForwardProviderOptions): number | null {

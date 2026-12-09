@@ -43,6 +43,7 @@ import { PublicErrorPage } from '../src/entities/public-error-page.entity';
 import { WaitlistClaim } from '../src/entities/waitlist-claim.entity';
 import { TenantRequestUsage } from '../src/entities/tenant-request-usage.entity';
 import { CliAuthCode } from '../src/entities/cli-auth-code.entity';
+import { SubscriptionPool } from '../src/entities/subscription-pool.entity';
 import { AuthModule } from '../src/auth/auth.module';
 import { HealthModule } from '../src/health/health.module';
 import { AnalyticsModule } from '../src/analytics/analytics.module';
@@ -90,6 +91,7 @@ const entities = [
   WaitlistClaim,
   TenantRequestUsage,
   CliAuthCode,
+  SubscriptionPool,
 ];
 const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models';
 const MODELS_DEV_URL = 'https://models.dev/api.json';

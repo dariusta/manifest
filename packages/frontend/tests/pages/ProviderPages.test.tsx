@@ -143,6 +143,11 @@ const mockRenameProviderKey = vi.fn();
 vi.mock('../../src/services/api/routing.js', () => ({
   renameProviderKey: (...args: unknown[]) => mockRenameProviderKey(...args),
 }));
+vi.mock('../../src/services/api/subscription-pools.js', () => ({
+  listSubscriptionPools: vi.fn().mockResolvedValue({ pools: [] }),
+  setSubscriptionPool: vi.fn().mockResolvedValue({ provider: 'openai', mode: 'off' }),
+  reorderSubscriptionConnections: vi.fn().mockResolvedValue([]),
+}));
 
 // Sparkline is excluded from coverage and renders a real <canvas>-backed chart;
 // stub it so the rename/usage rows render deterministically under jsdom.
@@ -897,7 +902,7 @@ describe('provider pages', () => {
     });
 
     render(() => <Subscriptions />);
-    await waitFor(() => expect(screen.getByText('Plan A')).toBeDefined());
+    await waitFor(() => expect(screen.getAllByText('Plan A').length).toBeGreaterThan(0));
 
     fireEvent.click(screen.getByLabelText('List view'));
     await waitFor(() => expect(screen.getByText('2 active connections')).toBeDefined());

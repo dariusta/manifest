@@ -9,6 +9,7 @@ import { Agent } from '../../entities/agent.entity';
 import { Tenant } from '../../entities/tenant.entity';
 import { AgentMessage } from '../../entities/agent-message.entity';
 import { HeaderTier } from '../../entities/header-tier.entity';
+import { SubscriptionPool } from '../../entities/subscription-pool.entity';
 import { ModelPricesModule } from '../../model-prices/model-prices.module';
 import { ModelDiscoveryModule } from '../../model-discovery/model-discovery.module';
 import { ProviderService } from './provider.service';
@@ -22,6 +23,7 @@ import { SpecificityService } from './specificity.service';
 import { SpecificityPenaltyService } from './specificity-penalty.service';
 import { AgentModelParamsService } from './agent-model-params.service';
 import { ProviderParamSpecService } from './provider-param-spec.service';
+import { SubscriptionPoolService } from './subscription-pool.service';
 
 @Module({
   imports: [
@@ -35,6 +37,7 @@ import { ProviderParamSpecService } from './provider-param-spec.service';
       Tenant,
       AgentMessage,
       HeaderTier,
+      SubscriptionPool,
     ]),
     ModelPricesModule,
     ModelDiscoveryModule,
@@ -51,6 +54,7 @@ import { ProviderParamSpecService } from './provider-param-spec.service';
     SpecificityPenaltyService,
     AgentModelParamsService,
     ProviderParamSpecService,
+    SubscriptionPoolService,
   ],
   exports: [
     TypeOrmModule,
@@ -65,6 +69,7 @@ import { ProviderParamSpecService } from './provider-param-spec.service';
     SpecificityPenaltyService,
     AgentModelParamsService,
     ProviderParamSpecService,
+    SubscriptionPoolService,
   ],
 })
 export class RoutingCoreModule {}

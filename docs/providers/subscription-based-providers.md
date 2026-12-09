@@ -95,6 +95,16 @@ Paste an Ollama Cloud API key. Ollama Cloud accepts generic API-key formats; Man
 
 Sign in to OpenCode Go, copy your API key, and paste it into Manifest. Model discovery is dynamic. Depending on the model, Manifest can route through OpenAI-compatible or Anthropic-compatible wire formats.
 
+## Several subscriptions for one provider
+
+Connect each account as its own named connection (for example `victor` and `ada`). On the Subscriptions page, a provider with two or more connections shows a pool:
+
+- **Off** (the default) always uses the first connection. Other accounts are used only when a route pins them by name. This stays off until you turn it on, so an unassigned plan is never drained by accident.
+- **Backups** keeps the first connection as primary. If that attempt fails, Manifest tries the next connections in the order you set, then any cross-provider fallbacks.
+- **Cycle** starts each new request on the next connection, then falls back through the rest. A route that pins a name, such as `victor`, is never rotated away from; the other accounts still back it up.
+
+One failure tries at most 16 other subscriptions, so a large pool cannot turn one request into a long serial wait. Reorder the list to choose which accounts are tried first. Rename a connection, then pin that name when you pick the model in Routing.
+
 ## Why mix subscriptions and API keys
 
 A common setup is a subscription as the primary route for predictable monthly cost, plus API-key providers as fallbacks for plan limits, provider outages, or models the subscription does not include. Pin subscription models to routing tiers and add API-key models to the fallback list. Manifest handles the switch.

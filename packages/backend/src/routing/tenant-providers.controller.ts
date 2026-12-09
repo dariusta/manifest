@@ -8,8 +8,10 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Optional,
   Query,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
@@ -22,6 +24,7 @@ import { ModelPricingCacheService } from '../model-prices/model-pricing-cache.se
 import { CustomProviderService } from './custom-provider/custom-provider.service';
 import { filterProvidersForDeployment } from '../common/utils/provider-availability';
 import { ProviderService } from './routing-core/provider.service';
+import { SubscriptionPoolService } from './routing-core/subscription-pool.service';
 import { RoutingCacheService } from './routing-core/routing-cache.service';
 import { ModelDiscoveryService } from '../model-discovery/model-discovery.service';
 import {
@@ -29,6 +32,7 @@ import {
   ProviderParamDto,
   RemoveProviderQueryDto,
   RenameProviderKeyDto,
+  ReorderProviderKeysDto,
 } from './dto/routing.dto';
 
 /**
@@ -61,7 +65,15 @@ export class TenantProvidersController {
     // Optional + last so positional test constructions keep working; Nest
     // injects the global TenantCacheService in production.
     @Optional() private readonly tenantCache: TenantCacheService | null = null,
+    @Optional() private readonly subscriptionPools: SubscriptionPoolService | null = null,
   ) {}
+
+  private poolService(): SubscriptionPoolService {
+    if (!this.subscriptionPools) {
+      throw new ServiceUnavailableException('Subscription pools are unavailable');
+    }
+    return this.subscriptionPools;
+  }
 
   private requireTenant(ctx: TenantContext): string {
     if (!ctx.tenantId) throw new NotFoundException('Provider not found');
@@ -241,5 +253,45 @@ export class TenantProvidersController {
       providers: result,
       model_counts: Object.fromEntries(modelCountByProvider),
     };
+  }
+
+  @Get('subscription-pools')
+  async listSubscriptionPools(@TenantCtx() ctx: TenantContext) {
+    return { pools: await this.poolService().list(this.requireTenant(ctx)) };
+  }
+
+  @Put(':provider/subscription-pool')
+  async setSubscriptionPool(
+    @TenantCtx() ctx: TenantContext,
+    @Param('provider') provider: string,
+    @Body() body: { mode?: unknown },
+  ) {
+    const saved = await this.poolService().setMode(
+      this.requireTenant(ctx),
+      provider,
+      this.poolService().requireMode(body.mode),
+    );
+    return saved;
+  }
+
+  @Put(':provider/keys/order')
+  async reorderConnectionKeys(
+    @TenantCtx() ctx: TenantContext,
+    @Param('provider') provider: string,
+    @Body() body: ReorderProviderKeysDto,
+  ) {
+    const tenantId = this.requireTenant(ctx);
+    const agents = await this.providerService.listOwnedAgentIds(tenantId);
+    const updated = await this.providerService.reorderKeys(
+      agents[0] ?? tenantId,
+      tenantId,
+      provider,
+      body.authType ?? 'subscription',
+      body.labels,
+    );
+    await this.invalidateTenantRouting(tenantId);
+    return updated
+      .sort((a, b) => a.priority - b.priority)
+      .map((row) => ({ id: row.id, label: row.label, priority: row.priority }));
   }
 }

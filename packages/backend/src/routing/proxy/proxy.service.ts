@@ -1,8 +1,9 @@
-import { Injectable, Logger, HttpStatus } from '@nestjs/common';
+import { Injectable, Logger, HttpStatus, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ResolveService } from '../resolve/resolve.service';
 import { ModelDiscoveryService } from '../../model-discovery/model-discovery.service';
 import { ProviderKeyService } from '../routing-core/provider-key.service';
+import { SubscriptionPoolService } from '../routing-core/subscription-pool.service';
 import { OpenaiOauthService } from '../oauth/openai/openai-oauth.service';
 import { MinimaxOauthService } from '../oauth/minimax/minimax-oauth.service';
 import { AnthropicOauthService } from '../oauth/anthropic/anthropic-oauth.service';
@@ -262,6 +263,7 @@ export class ProxyService {
     private readonly modelParamsService: AgentModelParamsService,
     private readonly providerParamSpecs: ProviderParamSpecService,
     private readonly autofixService: AutofixService,
+    @Optional() private readonly subscriptionPools: SubscriptionPoolService | null = null,
   ) {}
 
   async proxyRequest(opts: ProxyRequestOptions): Promise<ProxyResult> {
@@ -320,13 +322,88 @@ export class ProxyService {
     }
 
     const route = resolved.route;
+    const primaryModel = normalizeProviderModel(route.provider, route.model);
+    const cycledLabel = await this.cycledSubscriptionLabel(tenantId, agentId, route);
+    const routeLabel = route.keyLabel ?? cycledLabel;
+    const explicitModelOverride = resolved.explicit_model_override === true;
+    const scopeKey = modelParamsScopeForRouting({
+      tier: resolved.tier,
+      specificityCategory: resolved.specificity_category,
+      headerTierId: resolved.header_tier_id,
+    });
+    const paramMergeContext: ParamMergeContext | undefined = explicitModelOverride
+      ? undefined
+      : { agentId, scopeKey };
+    // A primary we already know is cooling down must not pay for key selection
+    // or an OAuth unwrap before the fallback that can actually answer.
+    const coolingSkip = this.fallbackService.skipCoolingDownRoute({
+      agentId,
+      provider: route.provider,
+      model: primaryModel,
+      authType: route.authType,
+      providerKeyLabel: routeLabel,
+      startProviderAttempt,
+    });
+    if (coolingSkip) {
+      const { signatureLookup, thinkingLookup } = this.buildCacheLookups(sessionCacheKey);
+      const willRunChain =
+        !explicitModelOverride &&
+        !!paramMergeContext &&
+        (
+          await this.withSubscriptionBackups(
+            tenantId,
+            agentId,
+            route.provider,
+            route.authType,
+            primaryModel,
+            routeLabel,
+            this.effectiveFallbackRoutes(resolved),
+          )
+        ).length > 0;
+      if (willRunChain && paramMergeContext) {
+        const fallbackResult = await this.tryFallbackChain({
+          agentId,
+          tenantId,
+          resolved,
+          primaryModel,
+          forward: coolingSkip,
+          body,
+          resolveChatBody,
+          stream,
+          sessionKey,
+          sessionCacheKey,
+          providerCacheKey,
+          sessionMomentumKey,
+          signal,
+          signatureLookup,
+          thinkingLookup,
+          apiMode,
+          paramMergeContext,
+          primaryTenantProviderId: null,
+          primaryKeyLabel: routeLabel,
+          startProviderAttempt,
+          credentialDashboardUrl: getDashboardUrl(this.config, agentName, 'routing'),
+          clientAnthropicBeta: headers?.['anthropic-beta'],
+          inboundHeaders: headers,
+        });
+        if (fallbackResult) return fallbackResult;
+      }
+      this.recordTierIfScoring(sessionMomentumKey, resolved.tier);
+      this.recordCategoryIfValid(sessionMomentumKey, resolved.specificity_category);
+      return {
+        forward: coolingSkip,
+        meta: this.buildBaseMeta(resolved, primaryModel, {
+          provider_key_label: routeLabel,
+          attempt: coolingSkip.attempt,
+          providerCallStarted: false,
+        }),
+      };
+    }
     const credentials = await this.resolveCredentials(agentId, tenantId, {
       provider: route.provider,
       auth_type: route.authType,
-      provider_key_label: route.keyLabel ?? undefined,
+      provider_key_label: routeLabel,
     });
-
-    const primaryModel = normalizeProviderModel(route.provider, route.model);
     this.logger.log(
       `Proxy: tier=${resolved.tier} model=${primaryModel} provider=${route.provider} auth_type=${route.authType} confidence=${resolved.confidence}`,
     );
@@ -338,15 +415,6 @@ export class ProxyService {
     // own (provider, auth_type, model) tuple in the model-params service.
     // Pass the agentId here as a thin context bag; the storage is already
     // route-scoped, so no per-provider filter is needed downstream.
-    const explicitModelOverride = resolved.explicit_model_override === true;
-    const scopeKey = modelParamsScopeForRouting({
-      tier: resolved.tier,
-      specificityCategory: resolved.specificity_category,
-      headerTierId: resolved.header_tier_id,
-    });
-    const paramMergeContext: ParamMergeContext | undefined = explicitModelOverride
-      ? undefined
-      : { agentId, scopeKey };
 
     // Snapshot of which known param keys are *effectively in play* for the
     // primary attempt. Stored on every `agent_messages` row recorded for
@@ -403,7 +471,17 @@ export class ProxyService {
       const willRunChain =
         !explicitModelOverride &&
         !!paramMergeContext &&
-        this.effectiveFallbackRoutes(resolved).length > 0;
+        (
+          await this.withSubscriptionBackups(
+            tenantId,
+            agentId,
+            route.provider,
+            route.authType,
+            primaryModel,
+            route.keyLabel ?? cycledLabel,
+            this.effectiveFallbackRoutes(resolved),
+          )
+        ).length > 0;
       const forward = buildCredentialFailureForward({
         provider: route.provider,
         model: primaryModel,
@@ -1212,6 +1290,60 @@ export class ProxyService {
    * to decide whether a chain will run *before* starting work that only the
    * chain would record (see the credential-failure primary path).
    */
+  private async cycledSubscriptionLabel(
+    tenantId: string,
+    agentId: string,
+    route: { provider: string; authType: AuthType; keyLabel?: string | null },
+  ): Promise<string | undefined> {
+    if (!this.subscriptionPools) return undefined;
+    try {
+      return await this.subscriptionPools.cycledLabel({
+        tenantId,
+        agentId,
+        provider: route.provider,
+        authType: route.authType,
+        pinnedLabel: route.keyLabel,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Subscription pool cycle skipped for ${route.provider}: ${
+          error instanceof Error ? error.message : 'unknown error'
+        }`,
+      );
+      return undefined;
+    }
+  }
+
+  private async withSubscriptionBackups(
+    tenantId: string,
+    agentId: string,
+    provider: string,
+    authType: AuthType | undefined,
+    model: string,
+    excludeLabel: string | undefined,
+    existing: NonNullable<ResolvedRouting['fallback_routes']>,
+  ): Promise<NonNullable<ResolvedRouting['fallback_routes']>> {
+    if (!this.subscriptionPools) return existing;
+    try {
+      return await this.subscriptionPools.withBackups({
+        tenantId,
+        agentId,
+        provider,
+        authType,
+        model,
+        excludeLabel,
+        existing,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Subscription pool backups skipped for ${provider}: ${
+          error instanceof Error ? error.message : 'unknown error'
+        }`,
+      );
+      return existing;
+    }
+  }
+
   private effectiveFallbackRoutes(
     resolved: ResolvedRouting,
   ): NonNullable<ResolvedRouting['fallback_routes']> {
@@ -1280,7 +1412,15 @@ export class ProxyService {
     // promoted to primary. Reloading the persisted tier here would retry that
     // promoted route as its own fallback and could resurrect routes the
     // resolver deliberately skipped.
-    const fallbackRoutes = this.effectiveFallbackRoutes(resolved);
+    const fallbackRoutes = await this.withSubscriptionBackups(
+      tenantId,
+      agentId,
+      resolved.route?.provider ?? '',
+      resolved.route?.authType,
+      primaryModel,
+      args.primaryKeyLabel,
+      this.effectiveFallbackRoutes(resolved),
+    );
     if (fallbackRoutes.length === 0) return null;
     const fallbackModels = fallbackRoutes.map((r) => r.model);
 

@@ -4,7 +4,6 @@ import { useNavigate, useSearchParams } from '@solidjs/router';
 import {
   createEffect,
   createMemo,
-
   createSignal,
   For,
   onCleanup,
@@ -12,6 +11,7 @@ import {
   Show,
   type Component,
 } from 'solid-js';
+import SubscriptionPoolPanel from '../../components/SubscriptionPoolPanel.jsx';
 import {
   getAgents,
   getCustomProviders,
@@ -681,6 +681,19 @@ const ProviderConnectionsPage: Component<ProviderConnectionsPageProps> = (props)
         </div>
       </Show>
 
+      <Show when={props.kind === 'subscriptions'}>
+        <SubscriptionPoolPanel
+          connections={connectedRows().map((row) => ({
+            provider: row.summary.provider,
+            label: row.connection.label,
+            priority: row.connection.priority,
+            is_active: row.connection.is_active,
+            auth_type: row.summary.auth_type,
+          }))}
+          names={Object.fromEntries(connectedRows().map((row) => [row.summary.provider, row.name]))}
+          onChanged={() => void refetchConfig()}
+        />
+      </Show>
       <Show when={connectedRows().length > 0}>
         <h3 style="font-size: var(--font-size-base); font-weight: 600; color: hsl(var(--foreground)); margin-bottom: 12px;">
           {copy().connectedHeading}

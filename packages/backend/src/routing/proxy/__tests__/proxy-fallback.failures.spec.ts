@@ -311,6 +311,66 @@ describe('ProxyFallbackService.tryFallbacks — failure chain by status code', (
     expect(providerClient.forward).toHaveBeenCalledTimes(1);
   });
 
+  it('does not resolve credentials for a fallback that is already cooling down', async () => {
+    providerClient.forward.mockResolvedValue({
+      response: new Response('rate limit', {
+        status: 429,
+        headers: { 'retry-after': '120' },
+      }),
+      isGoogle: false,
+      isAnthropic: true,
+      isChatGpt: false,
+    });
+    await service.tryForwardToProvider({
+      provider: 'anthropic',
+      apiKey: 'sk-test',
+      model: 'claude-sonnet-4-6',
+      body,
+      stream: false,
+      sessionKey: 'sess-1',
+      agentId: 'agent-1',
+      providerKeyLabel: 'Claude Code',
+      authType: 'subscription',
+    });
+    providerClient.forward.mockResolvedValue({
+      response: new Response('{}', { status: 200 }),
+      isGoogle: false,
+      isAnthropic: false,
+      isChatGpt: false,
+    });
+
+    const result = await runFallbacks(
+      ['claude-sonnet-4-6', 'gpt-4o'],
+      [
+        {
+          provider: 'anthropic',
+          authType: 'subscription',
+          model: 'claude-sonnet-4-6',
+          keyLabel: 'Claude Code',
+        },
+        route('openai', 'gpt-4o'),
+      ],
+    );
+
+    expect(providerKeyService.getProviderApiKey).toHaveBeenCalledTimes(1);
+    expect(providerKeyService.getProviderApiKey).toHaveBeenCalledWith(
+      'user-1',
+      'openai',
+      'api_key',
+      undefined,
+      'agent-1',
+    );
+    expect(providerClient.forward).toHaveBeenCalledTimes(2);
+    expect(result.failures[0]).toMatchObject({
+      model: 'claude-sonnet-4-6',
+      provider: 'anthropic',
+      status: 429,
+      providerCallStarted: false,
+    });
+    expect(result.failures[0].errorBody).toContain('temporarily cooling down');
+    expect(result.success?.model).toBe('gpt-4o');
+  });
+
   it('assigns sequential attempt numbers across a skipped primary and a forwarded fallback', async () => {
     providerClient.forward
       .mockResolvedValueOnce({

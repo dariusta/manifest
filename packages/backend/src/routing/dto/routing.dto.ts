@@ -15,7 +15,13 @@ import {
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 
-import { AUTH_TYPES, RESPONSE_MODES, TIER_SLOTS, type ResponseMode } from 'manifest-shared';
+import {
+  AUTH_TYPES,
+  MAX_KEYS_PER_PROVIDER,
+  RESPONSE_MODES,
+  TIER_SLOTS,
+  type ResponseMode,
+} from 'manifest-shared';
 import { PROVIDER_BY_ID_OR_ALIAS } from '../../common/constants/providers';
 
 const KNOWN_PROVIDER_IDS: readonly string[] = Array.from(PROVIDER_BY_ID_OR_ALIAS.keys());
@@ -179,7 +185,7 @@ export class RevealProviderKeyQueryDto {
 export class ReorderProviderKeysDto {
   @IsArray()
   @ArrayMinSize(1)
-  @ArrayMaxSize(5)
+  @ArrayMaxSize(MAX_KEYS_PER_PROVIDER)
   @IsString({ each: true })
   @IsNotEmpty({ each: true })
   labels!: string[];
