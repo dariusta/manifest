@@ -76,8 +76,10 @@ describe('SubscriptionPoolPanel', () => {
     expect(await screen.findByText('anthropic')).toBeTruthy();
     expect(screen.getByText('Primary')).toBeTruthy();
     expect(screen.getByText('Backup')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Backups' }).getAttribute('aria-pressed')).toBe(
-      'true',
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Backups' }).getAttribute('aria-pressed')).toBe(
+        'true',
+      ),
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Cycle' }));
@@ -107,6 +109,20 @@ describe('SubscriptionPoolPanel', () => {
     );
     await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith('Pool order updated'));
     expect(onChanged).toHaveBeenCalled();
+  });
+
+  it('still renders the chain when pool settings fail to load', async () => {
+    listSubscriptionPools.mockRejectedValueOnce(new Error('404'));
+    render(() => (
+      <SubscriptionPoolPanel
+        connections={connections()}
+        names={{ anthropic: 'Anthropic' }}
+        onChanged={() => undefined}
+      />
+    ));
+    expect(await screen.findByText(/Pool settings could not be loaded/)).toBeTruthy();
+    expect(screen.getByText('Primary')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Off' }).getAttribute('aria-pressed')).toBe('true');
   });
 
   it('reports a save or reorder failure, including a non-Error throw', async () => {

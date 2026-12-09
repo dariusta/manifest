@@ -48,7 +48,15 @@ const SubscriptionPoolPanel: Component<Props> = (props) => {
             .map((group) => group.provider)
             .join('\0')
         : false,
-    () => listSubscriptionPools(),
+    // A failed read must not throw into the route's Suspense: with no error
+    // boundary that aborts the navigation and the sidebar click does nothing.
+    async () => {
+      try {
+        return { ...(await listSubscriptionPools()), failed: false };
+      } catch {
+        return { pools: [], failed: true };
+      }
+    },
   );
   const [drag, setDrag] = createSignal<{ provider: string; index: number } | null>(null);
   const [dropSlot, setDropSlot] = createSignal<number | null>(null);
@@ -99,6 +107,11 @@ const SubscriptionPoolPanel: Component<Props> = (props) => {
   return (
     <Show when={groups().length > 0}>
       <div class="pool-page__groups">
+        <Show when={pools()?.failed}>
+          <p class="routing-card__desc" role="status">
+            Pool settings could not be loaded, so every pool shows as Off. Reload to try again.
+          </p>
+        </Show>
         <For each={groups()}>
           {(group) => {
             const labels = () => group.connections.map((connection) => connection.label);
