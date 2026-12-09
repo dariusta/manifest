@@ -8,6 +8,7 @@ import { ModelDiscoveryService } from './model-discovery.service';
 
 /** A catalog older than this is re-discovered on the next daily run. */
 export const SCHEDULED_REFRESH_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+export const MAX_CATALOGS_PER_RUN = 500;
 
 const REFRESH_CONCURRENCY = 4;
 /**
@@ -102,8 +103,10 @@ export class ScheduledModelRefreshService {
         },
         { is_active: true, models_fetched_at: IsNull(), provider: Not(Like('custom:%')) },
       ],
+      order: { models_fetched_at: { direction: 'ASC', nulls: 'FIRST' }, id: 'ASC' },
+      take: MAX_CATALOGS_PER_RUN,
     });
-    return stale.filter((p) => !p.provider.startsWith('custom:'));
+    return stale.filter((p) => !p.provider.startsWith('custom:')).slice(0, MAX_CATALOGS_PER_RUN);
   }
 
   private async refresh(provider: TenantProvider): Promise<void> {

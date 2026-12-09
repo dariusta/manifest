@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import { CronExpression } from '@nestjs/schedule';
 import { IsNull, LessThan, Like, Not } from 'typeorm';
 import {
+  MAX_CATALOGS_PER_RUN,
   REFRESH_LOCK_KEY,
   SCHEDULED_REFRESH_MAX_AGE_MS,
   ScheduledModelRefreshService,
@@ -79,6 +80,8 @@ describe('ScheduledModelRefreshService', () => {
         { is_active: true, models_fetched_at: LessThan(cutoff), provider: Not(Like('custom:%')) },
         { is_active: true, models_fetched_at: IsNull(), provider: Not(Like('custom:%')) },
       ],
+      order: { models_fetched_at: { direction: 'ASC', nulls: 'FIRST' }, id: 'ASC' },
+      take: MAX_CATALOGS_PER_RUN,
     });
     const clauses = providerRepo.find.mock.calls[0][0].where as Array<Record<string, unknown>>;
     expect(clauses.length).toBeGreaterThan(0);
@@ -89,6 +92,30 @@ describe('ScheduledModelRefreshService', () => {
     expect(log).toHaveBeenCalledWith('Scheduled model refresh attempted 2 provider catalog(s)');
     expect(query).toHaveBeenCalledWith('SELECT pg_advisory_unlock($1::bigint)', [REFRESH_LOCK_KEY]);
     expect(release).toHaveBeenCalled();
+  });
+
+  it('caps a run at MAX_CATALOGS_PER_RUN catalogs, never-fetched rows first', async () => {
+    const overflow = Array.from({ length: MAX_CATALOGS_PER_RUN + 25 }, (_, i) =>
+      makeProvider(`p${i}`, {
+        models_fetched_at: i % 2 === 0 ? null : '2026-10-22T00:00:00.000Z',
+      }),
+    );
+    providerRepo.find.mockResolvedValue(overflow);
+
+    await expect(service.refreshStaleCatalogs(NOW)).resolves.toBe(MAX_CATALOGS_PER_RUN);
+
+    const options = providerRepo.find.mock.calls[0][0];
+    expect(options.take).toBe(MAX_CATALOGS_PER_RUN);
+    // Postgres sorts NULLs last on a plain ASC, so never-fetched rows need an
+    // explicit NULLS FIRST or they would starve behind every dated row.
+    expect(options.order).toEqual({
+      models_fetched_at: { direction: 'ASC', nulls: 'FIRST' },
+      id: 'ASC',
+    });
+    expect(discovery.discoverModels).toHaveBeenCalledTimes(MAX_CATALOGS_PER_RUN);
+    expect(log).toHaveBeenCalledWith(
+      `Scheduled model refresh attempted ${MAX_CATALOGS_PER_RUN} provider catalog(s)`,
+    );
   });
 
   it('never returns a custom-provider row, so its catalog is not decrypted daily', async () => {
