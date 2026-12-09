@@ -365,9 +365,8 @@ describe('provider usage response parsers', () => {
 
   describe('MiniMax Token Plan', () => {
     // Shape of the official MiniMax CLI's quota fixture: one row per model
-    // family, window bounds in epoch milliseconds, and `*_usage_count` holding
-    // what is left of `*_total_count` in responses that predate the explicit
-    // percent fields.
+    // family, window bounds in epoch milliseconds. Newer `*_usage_count` values
+    // report the consumed amount, so a remaining share needs `total - count`.
     const chatRow = {
       model_name: 'MiniMax-M*',
       start_time: 1776355200000,
@@ -380,26 +379,35 @@ describe('provider usage response parsers', () => {
       weekly_end_time: 1776614400000,
     };
 
-    it('reads the chat row and omits a weekly window the plan has no allowance for', () => {
-      expect(
-        parseMinimaxUsage({
-          base_resp: { status_code: 0, status_msg: 'success' },
-          model_remains: [
-            { ...chatRow, model_name: 'speech-hd', current_interval_usage_count: 0 },
-            chatRow,
+    it.each([
+      ['a consumed count', 300, { remainingPercent: 80, usedPercent: 20 }],
+      ['a remaining count', 1200, { remainingPercent: 80, usedPercent: 20 }],
+    ])(
+      'reads the chat row for %s and omits a weekly window the plan has no allowance for',
+      (_label, usageCount, interval) => {
+        expect(
+          parseMinimaxUsage({
+            base_resp: { status_code: 0, status_msg: 'success' },
+            model_remains: [
+              { ...chatRow, model_name: 'speech-hd', current_interval_usage_count: 0 },
+              {
+                ...chatRow,
+                current_interval_usage_count: usageCount,
+                current_interval_remaining_percent: 80,
+              },
+            ],
+          }),
+        ).toEqual({
+          windows: [
+            {
+              name: '5-hour',
+              ...interval,
+              resetAt: new Date(1776373200000).toISOString(),
+            },
           ],
-        }),
-      ).toEqual({
-        windows: [
-          {
-            name: '5-hour',
-            remainingPercent: 20,
-            usedPercent: 80,
-            resetAt: new Date(1776373200000).toISOString(),
-          },
-        ],
-      });
-    });
+        });
+      },
+    );
 
     it('prefers the explicit remaining percent and names the window by its own length', () => {
       expect(
@@ -414,7 +422,7 @@ describe('provider usage response parsers', () => {
               current_interval_remaining_percent: 100,
               current_interval_status: 1,
               current_weekly_total_count: 0,
-              current_weekly_usage_count: 0,
+              current_week_usage_count: 0,
               current_weekly_remaining_percent: 70,
               current_weekly_status: 1,
               weekly_boost_permille: 1500,
@@ -432,11 +440,70 @@ describe('provider usage response parsers', () => {
         },
         {
           name: 'Weekly',
-          remainingPercent: 70,
-          usedPercent: 30,
+          remainingPercent: 105,
+          usedPercent: 0,
           resetAt: new Date(1782057600000).toISOString(),
         },
       ]);
+    });
+
+    it('lets an explicit percent pick the consumed reading of an ambiguous count', () => {
+      expect(
+        parseMinimaxUsage({
+          model_remains: [
+            {
+              model_name: 'general',
+              current_interval_total_count: 1500,
+              current_interval_usage_count: 300,
+              current_interval_remaining_percent: 80,
+            },
+          ],
+        }).windows,
+      ).toEqual([{ name: '5-hour', remainingPercent: 80, usedPercent: 20 }]);
+    });
+
+    it('lets an explicit percent pick the remaining reading of an ambiguous count', () => {
+      expect(
+        parseMinimaxUsage({
+          model_remains: [
+            {
+              model_name: 'general',
+              current_interval_total_count: 1500,
+              current_interval_usage_count: 1200,
+              current_interval_remaining_percent: 80,
+            },
+          ],
+        }).windows,
+      ).toEqual([{ name: '5-hour', remainingPercent: 80, usedPercent: 20 }]);
+    });
+
+    it('keeps an explicit percent when no count interpretation agrees with it', () => {
+      expect(
+        parseMinimaxUsage({
+          model_remains: [
+            {
+              model_name: 'general',
+              current_interval_total_count: 1500,
+              current_interval_usage_count: 750,
+              current_interval_remaining_percent: 10,
+            },
+          ],
+        }).windows,
+      ).toEqual([{ name: '5-hour', remainingPercent: 10, usedPercent: 90 }]);
+    });
+
+    it('reports no usage when count-only rows cannot be reconciled with a share', () => {
+      expect(
+        parseMinimaxUsage({
+          model_remains: [
+            {
+              model_name: 'general',
+              current_interval_total_count: 1500,
+              current_interval_usage_count: 300,
+            },
+          ],
+        }),
+      ).toEqual({ windows: [] });
     });
 
     it('marks a status-3 window unlimited and drops rows with no quota bucket in the plan', () => {
@@ -471,10 +538,6 @@ describe('provider usage response parsers', () => {
       ['an envelope error', { base_resp: { status_code: 1004 }, model_remains: [chatRow] }],
       ['a non-object body', 'not json'],
       ['rows without a chat model', { model_remains: [{ ...chatRow, model_name: 'speech-hd' }] }],
-      [
-        'a count that cannot be a remaining share',
-        { model_remains: [{ ...chatRow, current_interval_usage_count: 1501 }] },
-      ],
       ['a row with no quota fields', { model_remains: [{ model_name: 'MiniMax-M*' }] }],
     ])('reports no usage for %s', (_label, body) => {
       expect(parseMinimaxUsage(body)).toEqual({ windows: [] });

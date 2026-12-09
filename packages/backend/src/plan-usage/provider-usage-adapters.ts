@@ -9,6 +9,7 @@ import {
   COPILOT_PLUGIN_VERSION,
 } from '../common/constants/subscription-clients';
 import { parseOAuthTokenBlob } from '../routing/oauth/core';
+import { getMinimaxResourceUrl } from '../routing/oauth/minimax/minimax-oauth-helpers';
 import { isZaiProviderId } from '../routing/zai-region';
 
 export type ProviderUsageStatus =
@@ -244,22 +245,22 @@ export function parseOpenAiUsage(body: unknown): ParsedProviderUsage {
   };
 }
 
-/** The only hosts a MiniMax subscription token is ever sent to. */
-const MINIMAX_USAGE_ORIGINS = new Set(['https://api.minimax.io', 'https://api.minimaxi.com']);
-const MINIMAX_USAGE_PATH = '/v1/token_plan/remains';
 /** MiniMax window status: 1 = limited, 2 = exhausted, 3 = unlimited. */
 const MINIMAX_UNLIMITED = 3;
+const MINIMAX_USAGE_PATH = '/v1/token_plan/remains';
 
 /**
  * The host that issued the token, which is the one that can answer for it.
- * A resource URL that is not a MiniMax origin is ignored rather than trusted,
- * so a tampered or unexpected value can never redirect the token elsewhere.
+ * Reuse the OAuth helper's allowlist and path normalization so the probe
+ * cannot decide a host of its own; a resource URL outside the allowlist (or
+ * one that cannot name a known region) falls back to the connection's region.
  */
 function minimaxUsageOrigin(credential: CredentialParts, connection: TenantProvider): string {
   if (credential.resource) {
     try {
-      const origin = new URL(credential.resource).origin;
-      if (MINIMAX_USAGE_ORIGINS.has(origin)) return origin;
+      if (getMinimaxResourceUrl(credential.resource)) {
+        return new URL(credential.resource).origin;
+      }
     } catch {
       // Not a URL: fall through to the connection's region.
     }
@@ -287,24 +288,40 @@ function minimaxWindow(
   const explicit = percent(row[`current_${period}_remaining_percent`]);
   const total = finite(row[`current_${period}_total_count`]);
   const count = finite(row[`current_${period}_usage_count`]);
-  // `*_usage_count` is what is left of the allowance in every response that
-  // predates the percent fields, which is the only reading available without one.
-  const fromCounts =
-    explicit === undefined &&
-    total !== undefined &&
-    total > 0 &&
-    count !== undefined &&
-    count >= 0 &&
-    count <= total
-      ? percent((count / total) * 100)
-      : undefined;
-  const remainingPercent = explicit ?? fromCounts;
+  // `*_usage_count` is ambiguous: legacy responses reported the remainder while
+  // newer ones report the consumed amount, so an explicit percentage decides
+  // which reading agrees with the provider. Without one, counts cannot be
+  // reconciled with a share, and guessing either meaning misreports saturation.
+  const asRemaining = percent(
+    total !== undefined && total > 0 && count !== undefined ? (count / total) * 100 : undefined,
+  );
+  const asConsumed = percent(
+    total !== undefined && total > 0 && count !== undefined
+      ? ((total - count) / total) * 100
+      : undefined,
+  );
+  const remainingPercent =
+    explicit === undefined ||
+    asRemaining === undefined ||
+    asConsumed === undefined ||
+    (Math.abs(explicit - asRemaining) > 1 && Math.abs(explicit - asConsumed) > 1)
+      ? explicit
+      : Math.abs(explicit - asConsumed) <= 1
+        ? asConsumed
+        : asRemaining;
   if (remainingPercent === undefined) return null;
   const resetAt = isoTime(row[resetKey], true);
+  // MiniMax scales the weekly allowance with weekly_boost_permille (1500 = 150%
+  // of the base week's quota); the boost applies only to the weekly window,
+  // and shares stay capped at the provider's own "Unlimited" ceiling of 200%.
+  const boosted =
+    period === 'weekly'
+      ? Math.min(200, (remainingPercent * (finite(row['weekly_boost_permille']) ?? 1000)) / 1000)
+      : remainingPercent;
   return {
     name,
-    remainingPercent,
-    usedPercent: 100 - remainingPercent,
+    remainingPercent: boosted,
+    usedPercent: complement(boosted),
     ...(resetAt ? { resetAt } : {}),
   };
 }
