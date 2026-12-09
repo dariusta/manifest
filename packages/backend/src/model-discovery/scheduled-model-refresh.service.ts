@@ -2,11 +2,11 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, IsNull, LessThan, Repository } from 'typeorm';
+import { DataSource, IsNull, LessThan, Repository } from 'typeorm';
 import { TenantProvider } from '../entities/tenant-provider.entity';
-import { LIVE_CATALOG_PROVIDERS, ModelDiscoveryService } from './model-discovery.service';
+import { ModelDiscoveryService } from './model-discovery.service';
 
-/** A catalog older than this is re-discovered on the next hourly run. */
+/** A catalog older than this is re-discovered on the next daily run. */
 export const SCHEDULED_REFRESH_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 
 const REFRESH_CONCURRENCY = 4;
@@ -15,8 +15,8 @@ const TRY_LOCK_SQL = 'SELECT pg_try_advisory_lock($1::bigint) AS acquired';
 const UNLOCK_SQL = 'SELECT pg_advisory_unlock($1::bigint)';
 
 /**
- * Re-discovers the cached model catalogs of LIVE_CATALOG_PROVIDERS on a
- * schedule, so newly released models appear (and retired ones disappear)
+ * Re-discovers the cached model catalogs of every active provider connection
+ * once a day, so newly released models appear (and retired ones disappear)
  * without anyone pressing "Refresh models".
  */
 @Injectable()
@@ -25,7 +25,7 @@ export class ScheduledModelRefreshService {
   private readonly dbPoolMax: number;
   // A refresh that keeps failing (expired OAuth token, revoked key) leaves
   // models_fetched_at untouched; remembering the attempt stops this process
-  // from retrying that row every hour.
+  // from retrying that row on every run.
   private readonly lastAttemptAt = new Map<string, number>();
 
   constructor(
@@ -42,7 +42,10 @@ export class ScheduledModelRefreshService {
    * Re-discover stale catalogs. The advisory lock keeps replicas from
    * refreshing the same rows at once; returns how many rows were attempted.
    */
-  @Cron(CronExpression.EVERY_HOUR, { name: 'scheduled-model-refresh', waitForCompletion: true })
+  @Cron(CronExpression.EVERY_DAY_AT_5AM, {
+    name: 'scheduled-model-refresh',
+    waitForCompletion: true,
+  })
   async refreshStaleCatalogs(now = Date.now()): Promise<number> {
     // The lock pins one pooled connection for the whole run while discovery
     // writes need another; with a single-connection pool that would deadlock.
@@ -86,11 +89,10 @@ export class ScheduledModelRefreshService {
     for (const [id, attemptedAt] of this.lastAttemptAt) {
       if (attemptedAt <= cutoff) this.lastAttemptAt.delete(id);
     }
-    const provider = In([...LIVE_CATALOG_PROVIDERS]);
     const stale = await this.providerRepo.find({
       where: [
-        { provider, is_active: true, models_fetched_at: LessThan(new Date(cutoff).toISOString()) },
-        { provider, is_active: true, models_fetched_at: IsNull() },
+        { is_active: true, models_fetched_at: LessThan(new Date(cutoff).toISOString()) },
+        { is_active: true, models_fetched_at: IsNull() },
       ],
     });
     const due = stale.filter((p) => !this.lastAttemptAt.has(p.id));

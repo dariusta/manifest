@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
-import { In, IsNull, LessThan } from 'typeorm';
+import { CronExpression } from '@nestjs/schedule';
+import { IsNull, LessThan } from 'typeorm';
 import {
   SCHEDULED_REFRESH_MAX_AGE_MS,
   ScheduledModelRefreshService,
@@ -60,8 +61,11 @@ describe('ScheduledModelRefreshService', () => {
     error.mockRestore();
   });
 
-  it('re-discovers active OpenAI catalogs that are stale or were never fetched', async () => {
-    const stale = makeProvider('stale', { models_fetched_at: '2026-10-22T00:00:00.000Z' });
+  it('re-discovers active catalogs from any provider that are stale or were never fetched', async () => {
+    const stale = makeProvider('stale', {
+      provider: 'anthropic',
+      models_fetched_at: '2026-10-22T00:00:00.000Z',
+    });
     const never = makeProvider('never', { auth_type: 'api_key' });
     providerRepo.find.mockResolvedValue([stale, never]);
 
@@ -70,15 +74,27 @@ describe('ScheduledModelRefreshService', () => {
     const cutoff = new Date(NOW - SCHEDULED_REFRESH_MAX_AGE_MS).toISOString();
     expect(providerRepo.find).toHaveBeenCalledWith({
       where: [
-        { provider: In(['openai']), is_active: true, models_fetched_at: LessThan(cutoff) },
-        { provider: In(['openai']), is_active: true, models_fetched_at: IsNull() },
+        { is_active: true, models_fetched_at: LessThan(cutoff) },
+        { is_active: true, models_fetched_at: IsNull() },
       ],
     });
+    const clauses = providerRepo.find.mock.calls[0][0].where as Array<Record<string, unknown>>;
+    expect(clauses.length).toBeGreaterThan(0);
+    expect(clauses.every((clause) => !('provider' in clause))).toBe(true);
     expect(discovery.discoverModels).toHaveBeenCalledWith(stale);
     expect(discovery.discoverModels).toHaveBeenCalledWith(never);
     expect(log).toHaveBeenCalledWith('Scheduled model refresh attempted 2 provider catalog(s)');
     expect(query).toHaveBeenCalledWith('SELECT pg_advisory_unlock($1::bigint)', [4011987]);
     expect(release).toHaveBeenCalled();
+  });
+
+  it('runs once daily after the models.dev sync instead of every hour', () => {
+    const cron = Reflect.getMetadata(
+      'SCHEDULE_CRON_OPTIONS',
+      ScheduledModelRefreshService.prototype.refreshStaleCatalogs,
+    ) as { cronTime: string | Date };
+
+    expect(cron.cronTime).toBe(CronExpression.EVERY_DAY_AT_5AM);
   });
 
   it('runs on the default clock when invoked by the scheduler', async () => {
