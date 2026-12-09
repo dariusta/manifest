@@ -1,31 +1,25 @@
-import type { AuthType, ModelRoute } from 'manifest-shared';
-
 /**
- * How a provider's named subscriptions share traffic.
+ * How a named pool shares traffic among its member connections.
  *
- * `off` — always the priority-0 connection. Siblings are never touched unless
- * a route pins one by label. This is the default, on purpose.
- * `failover` — priority-0 first; on a provider error, try the others in order.
- * `cycle` — each new request starts on the next connection, then fails over
- * to the rest. A pinned label is never rotated away from.
+ * `failover` — the first member serves the request; on a provider error the
+ * next members are tried in the pool's order.
+ * `cycle` — each new request starts on the next member, then fails over
+ * through the rest in order.
  */
-export const SUBSCRIPTION_POOL_MODES = ['off', 'failover', 'cycle'] as const;
+export const SUBSCRIPTION_POOL_MODES = ['failover', 'cycle'] as const;
 export type SubscriptionPoolMode = (typeof SUBSCRIPTION_POOL_MODES)[number];
 
 /**
- * Extra same-provider hops tried after the primary on one request. The pool
- * can hold many more connections than this; cycle mode is what spreads new
- * requests across the ones a single failure does not reach. A higher cap
- * turns one dead pool into a long serial wait.
+ * Most members one pool route can expand into: the serving member plus the
+ * backups tried after it. A larger pool still spreads load in cycle mode; it
+ * just never turns one dead pool into a long serial wait.
  */
-export const SUBSCRIPTION_POOL_MAX_BACKUPS = 16;
+export const SUBSCRIPTION_POOL_MAX_HOPS = 17;
 
-export function parseSubscriptionPoolMode(value: unknown): SubscriptionPoolMode | null {
-  if (typeof value !== 'string') return null;
-  return (SUBSCRIPTION_POOL_MODES as readonly string[]).includes(value)
-    ? (value as SubscriptionPoolMode)
-    : null;
-}
+/** Most member connections one pool may list. */
+export const SUBSCRIPTION_POOL_MAX_MEMBERS = 50;
+
+export const SUBSCRIPTION_POOL_NAME_MAX_LENGTH = 80;
 
 export interface PoolMember {
   label: string;
@@ -39,9 +33,9 @@ export interface CycledPick {
 }
 
 /**
- * Next connection for cycle mode. Skips exhausted members when any live one
- * remains, and still returns a member when every connection is exhausted so
- * the request has somewhere to go. Cursor is an index into `members`.
+ * Next member for cycle mode. Skips exhausted members when any live one
+ * remains, and still returns a member when every one is exhausted so the
+ * request has somewhere to go. Cursor is an index into `members`.
  */
 export function pickCycledMember(members: PoolMember[], cursor: number): CycledPick | null {
   if (members.length === 0) return null;
@@ -60,53 +54,56 @@ function wrapIndex(cursor: number, length: number): number {
   return ((Math.trunc(cursor) % length) + length) % length;
 }
 
-function routeKey(route: ModelRoute): string {
-  return [
-    route.provider.toLowerCase(),
-    route.authType,
-    route.model,
-    (route.keyLabel ?? '').trim().toLowerCase(),
-  ].join('|');
+export interface OrderedPool {
+  labels: string[];
+  /** Cursor to store for the next request; unchanged in failover mode. */
+  nextCursor: number;
 }
 
 /**
- * Same-provider subscription backups, inserted ahead of the operator's
- * cross-provider fallbacks. No-op unless the pool is on and the hop is a
- * subscription. Live connections come before exhausted ones so a spent plan
- * does not use up the hop budget. Routes already in `existing` are not repeated.
+ * The order one request tries a pool's members in. Failover keeps the pool's
+ * order; cycle rotates it to start on the next live member. Either way, live
+ * members come before billing-exhausted ones and the list is capped at
+ * {@link SUBSCRIPTION_POOL_MAX_HOPS}.
  */
-export function subscriptionBackupRoutes(input: {
-  provider: string;
-  authType: AuthType | string;
-  model: string;
-  mode: SubscriptionPoolMode;
-  members: PoolMember[];
-  excludeLabel?: string | null;
-  existing: ModelRoute[];
-  limit?: number;
-}): ModelRoute[] {
-  if (input.mode === 'off' || input.authType !== 'subscription') return input.existing;
-  const exclude = (input.excludeLabel ?? '').trim().toLowerCase();
-  const limit = input.limit ?? SUBSCRIPTION_POOL_MAX_BACKUPS;
-  const others = input.members.filter((member) => member.label.trim().toLowerCase() !== exclude);
+export function orderPoolMembers(
+  members: PoolMember[],
+  mode: SubscriptionPoolMode,
+  cursor: number,
+): OrderedPool {
+  if (members.length === 0) return { labels: [], nextCursor: cursor };
+  let rotated = members;
+  let nextCursor = cursor;
+  if (mode === 'cycle') {
+    const pick = pickCycledMember(members, cursor)!;
+    const start = members.findIndex((member) => member.label === pick.label);
+    rotated = [...members.slice(start), ...members.slice(0, start)];
+    nextCursor = pick.nextCursor;
+  }
   const ordered = [
-    ...others.filter((member) => !member.exhausted),
-    ...others.filter((member) => member.exhausted),
+    ...rotated.filter((member) => !member.exhausted),
+    ...rotated.filter((member) => member.exhausted),
   ];
-  const seen = new Set(input.existing.map(routeKey));
-  const added: ModelRoute[] = [];
-  for (const member of ordered) {
-    if (added.length >= limit) break;
-    const route: ModelRoute = {
-      provider: input.provider,
-      authType: 'subscription',
-      model: input.model,
-      keyLabel: member.label,
-    };
-    const key = routeKey(route);
+  return {
+    labels: ordered.slice(0, SUBSCRIPTION_POOL_MAX_HOPS).map((member) => member.label),
+    nextCursor,
+  };
+}
+
+/**
+ * Trimmed, de-duplicated (case-insensitively) member labels in the caller's
+ * order. Returns null if any label is blank.
+ */
+export function normalizeMemberLabels(labels: readonly string[]): string[] | null {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of labels) {
+    const label = raw.trim();
+    if (label === '') return null;
+    const key = label.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    added.push(route);
+    result.push(label);
   }
-  return [...added, ...input.existing];
+  return result;
 }

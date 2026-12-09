@@ -14,6 +14,7 @@ const route = z.object({
   provider: text,
   authType: z.enum(['api_key', 'subscription', 'local']),
   keyLabel: z.string().trim().min(1).max(128).nullable().optional(),
+  pool: z.string().trim().min(1).max(64).nullable().optional(),
 });
 const chain = z.object({
   route: route.nullable(),

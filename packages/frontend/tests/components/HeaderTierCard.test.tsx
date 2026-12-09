@@ -130,6 +130,11 @@ vi.mock('../../src/components/FallbackList.js', () => ({
   },
 }));
 
+const mockListSubscriptionPools = vi.fn();
+vi.mock('../../src/services/api/subscription-pools.js', () => ({
+  listSubscriptionPools: (...args: unknown[]) => mockListSubscriptionPools(...args),
+}));
+
 vi.mock('../../src/components/ModelPickerModal.js', () => ({
   default: (props: Record<string, unknown>) => {
     // Read every prop so JSX attribute lines fire.
@@ -140,6 +145,7 @@ vi.mock('../../src/components/ModelPickerModal.js', () => ({
       props.customProviders,
       props.connectedProviders,
       props.requiredCapability,
+      props.pools,
     ];
     void _read;
     return (
@@ -157,6 +163,21 @@ vi.mock('../../src/components/ModelPickerModal.js', () => ({
         >
           pick
         </button>
+        {typeof props.onSelectPool === 'function' ? (
+          <button
+            data-testid="picker-pool"
+            onClick={() =>
+              (props.onSelectPool as (t: string, m: string, p: string, pool: string) => void)(
+                'ht-1',
+                'claude-opus',
+                'anthropic',
+                'pool-1',
+              )
+            }
+          >
+            pool
+          </button>
+        ) : null}
         <button data-testid="picker-close" onClick={() => (props.onClose as () => void)()}>
           close
         </button>
@@ -780,6 +801,43 @@ describe('HeaderTierCard', () => {
     expect(queryByTestId('model-picker')).not.toBeNull();
     // sanity: only one picker is open
     expect(container.querySelectorAll('[data-testid="model-picker"]').length).toBe(1);
+  });
+
+  it('adds a pool fallback from the picker, and offers no pools for the primary', async () => {
+    mockListSubscriptionPools
+      .mockResolvedValueOnce({
+        pools: [{ id: 'pool-1', provider: 'anthropic', name: 'team', mode: 'failover', members: ['v'] }],
+      })
+      .mockRejectedValueOnce(new Error('down'));
+    const { getByTestId, queryByTestId } = render(() => (
+      <HeaderTierCard
+        agentName="demo"
+        tier={baseTier}
+        models={models}
+        customProviders={customProviders}
+        connectedProviders={connectedProviders}
+        onOverride={vi.fn()}
+        onFallbacksUpdate={vi.fn()}
+      />
+    ));
+    fireEvent.click(getByTestId('fb-add') as HTMLButtonElement);
+    await waitFor(() => expect(mockListSubscriptionPools).toHaveBeenCalledTimes(1));
+    fireEvent.click(getByTestId('picker-pool') as HTMLButtonElement);
+    await waitFor(() =>
+      expect(mockSetHeaderTierFallbacks).toHaveBeenCalledWith(
+        'demo',
+        'ht-1',
+        expect.arrayContaining(['claude-opus']),
+        expect.arrayContaining([
+          { provider: 'anthropic', authType: 'subscription', model: 'claude-opus', pool: 'pool-1' },
+        ]),
+      ),
+    );
+    expect(queryByTestId('model-picker')).toBeNull();
+
+    fireEvent.click(getByTestId('fb-add') as HTMLButtonElement);
+    await waitFor(() => expect(mockListSubscriptionPools).toHaveBeenCalledTimes(2));
+    expect(getByTestId('picker-pool')).toBeTruthy();
   });
 
   it('appends to fallbacks via setHeaderTierFallbacks when picker selects in fallback mode', async () => {

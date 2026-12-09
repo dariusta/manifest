@@ -32,7 +32,7 @@ describe('Pool page', () => {
     getProviders.mockReset();
   });
 
-  it('shows an empty state until two subscriptions exist', async () => {
+  it('shows one account as poolable and an empty state only with no subscriptions', async () => {
     getProviders.mockResolvedValue({
       providers: [
         {
@@ -56,8 +56,14 @@ describe('Pool page', () => {
         },
       ],
     });
+    const first = render(() => <Pool />);
+    expect(await screen.findByTestId('pool-panel')).toBeTruthy();
+    expect(screen.queryByText('No subscriptions yet')).toBeNull();
+    first.unmount();
+
+    getProviders.mockResolvedValue({ providers: [] });
     render(() => <Pool />);
-    expect(await screen.findByText('No pool yet')).toBeTruthy();
+    expect(await screen.findByText('No subscriptions yet')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Connect a subscription' }).getAttribute('href')).toBe(
       '/providers/subscriptions',
     );
@@ -113,6 +119,6 @@ describe('Pool page', () => {
     expect(await screen.findByText('providers down')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(getProviders).toHaveBeenCalledTimes(2));
-    expect(await screen.findByText('No pool yet')).toBeTruthy();
+    expect(await screen.findByText('No subscriptions yet')).toBeTruthy();
   });
 });

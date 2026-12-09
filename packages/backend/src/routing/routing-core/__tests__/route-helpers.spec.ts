@@ -165,3 +165,14 @@ describe('route-helpers', () => {
     });
   });
 });
+
+describe('routeMatches with pools', () => {
+  const base: ModelRoute = { provider: 'openai', authType: 'subscription', model: 'gpt-5.4' };
+
+  it('matches the same pool and tells different pools apart', () => {
+    expect(routeMatches({ ...base, pool: 'a' }, { ...base, pool: 'a' })).toBe(true);
+    expect(routeMatches({ ...base, pool: 'a' }, { ...base, pool: 'b' })).toBe(false);
+    expect(routeMatches({ ...base, pool: 'a' }, base)).toBe(false);
+    expect(routeMatches({ ...base, pool: null }, base)).toBe(true);
+  });
+});

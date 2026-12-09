@@ -1,4 +1,5 @@
-import { createSignal, Show, type Component } from 'solid-js';
+import { createResource, createSignal, Show, type Component } from 'solid-js';
+import { listSubscriptionPools } from '../services/api/subscription-pools.js';
 import type {
   AuthType,
   AvailableModel,
@@ -109,6 +110,18 @@ const HeaderTierCard: Component<Props> = (props) => {
     keys: RoutingProvider[];
   }
   const [pickerMode, setPickerMode] = createSignal<PickerMode>(null);
+  // Named subscription pools, offered as their own rows when adding a
+  // fallback. A failed read just hides the pool rows.
+  const [pools] = createResource(
+    () => (pickerMode() === 'fallback' ? 'pools' : false),
+    async () => {
+      try {
+        return (await listSubscriptionPools()).pools;
+      } catch {
+        return [];
+      }
+    },
+  );
   const [pendingKeyPick, setPendingKeyPick] = createSignal<PendingKeyPick | null>(null);
   const [snippetOpen, setSnippetOpen] = createSignal(false);
   const [menuOpen, setMenuOpen] = createSignal(false);
@@ -188,13 +201,16 @@ const HeaderTierCard: Component<Props> = (props) => {
     provider: string,
     authType: AuthType | undefined,
     keyLabel?: string,
+    poolId?: string,
   ): Promise<void> => {
     const next = [...fallbacks(), model];
     const currentRoutes = props.tier.fallback_routes ?? [];
     const effectiveAuth = authType ?? 'api_key';
-    const nextRoute: ModelRoute = keyLabel
-      ? { provider, authType: effectiveAuth, model, keyLabel }
-      : { provider, authType: effectiveAuth, model };
+    const nextRoute: ModelRoute = poolId
+      ? { provider, authType: effectiveAuth, model, pool: poolId }
+      : keyLabel
+        ? { provider, authType: effectiveAuth, model, keyLabel }
+        : { provider, authType: effectiveAuth, model };
     const nextRoutes = [...currentRoutes, nextRoute];
     try {
       await setHeaderTierFallbacks(props.agentName, props.tier.id, next, nextRoutes);
@@ -560,6 +576,15 @@ const HeaderTierCard: Component<Props> = (props) => {
           requiredCapability={props.tier.response_mode === 'stream' ? 'stream' : undefined}
           onClose={() => setPickerMode(null)}
           onSelect={handlePickerSelect}
+          pools={pools.latest ?? []}
+          onSelectPool={
+            pickerMode() === 'fallback'
+              ? (_tierId, model, provider, poolId) => {
+                  setPickerMode(null);
+                  void addFallbackRoute(model, provider, 'subscription', undefined, poolId);
+                }
+              : undefined
+          }
         />
       </Show>
 

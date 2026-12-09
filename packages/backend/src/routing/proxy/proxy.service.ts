@@ -17,6 +17,7 @@ import { shouldTriggerFallback } from './fallback-status-codes';
 import { Tier, TIERS, ScorerMessage } from '../../scoring/types';
 import type {
   AuthType,
+  ModelRoute,
   RequestParamDefaults,
   ResponseMode,
   OutputModality,
@@ -300,15 +301,21 @@ export class ProxyService {
       return buildFriendlyResponse(limitMessage, body.stream === true, 'limit_exceeded', 'M200');
     }
 
-    const resolved = await this.resolveRouting(
-      agentId,
+    // A route that names a subscription pool becomes one concrete hop per pool
+    // member here, so everything below sees ordinary single-connection routes.
+    const resolved = await this.expandPoolRoutes(
       tenantId,
-      routingSource,
-      resolveRoutingChatBody,
-      sessionMomentumKey,
-      specificityOverride,
-      headers,
-      apiMode,
+      agentId,
+      await this.resolveRouting(
+        agentId,
+        tenantId,
+        routingSource,
+        resolveRoutingChatBody,
+        sessionMomentumKey,
+        specificityOverride,
+        headers,
+        apiMode,
+      ),
     );
     const responseMode = resolved.response_mode ?? DEFAULT_RESPONSE_MODE;
     const stream = body.stream === true || responseMode === 'stream';
@@ -327,8 +334,7 @@ export class ProxyService {
 
     const route = resolved.route;
     const primaryModel = normalizeProviderModel(route.provider, route.model);
-    const cycledLabel = await this.cycledSubscriptionLabel(tenantId, agentId, route);
-    const routeLabel = route.keyLabel ?? cycledLabel;
+    const routeLabel = route.keyLabel ?? undefined;
     const explicitModelOverride = resolved.explicit_model_override === true;
     const scopeKey = modelParamsScopeForRouting({
       tier: resolved.tier,
@@ -353,17 +359,7 @@ export class ProxyService {
       const willRunChain =
         !explicitModelOverride &&
         !!paramMergeContext &&
-        (
-          await this.withSubscriptionBackups(
-            tenantId,
-            agentId,
-            route.provider,
-            route.authType,
-            primaryModel,
-            routeLabel,
-            this.effectiveFallbackRoutes(resolved),
-          )
-        ).length > 0;
+        this.effectiveFallbackRoutes(resolved).length > 0;
       if (willRunChain && paramMergeContext) {
         const fallbackResult = await this.tryFallbackChain({
           agentId,
@@ -475,17 +471,7 @@ export class ProxyService {
       const willRunChain =
         !explicitModelOverride &&
         !!paramMergeContext &&
-        (
-          await this.withSubscriptionBackups(
-            tenantId,
-            agentId,
-            route.provider,
-            route.authType,
-            primaryModel,
-            route.keyLabel ?? cycledLabel,
-            this.effectiveFallbackRoutes(resolved),
-          )
-        ).length > 0;
+        this.effectiveFallbackRoutes(resolved).length > 0;
       const forward = buildCredentialFailureForward({
         provider: route.provider,
         model: primaryModel,
@@ -1289,65 +1275,57 @@ export class ProxyService {
   }
 
   /**
+   * Replace every pool route in the resolved chain with its member hops. The
+   * primary becomes the pool's first member (the next one in cycle mode) and
+   * its other members lead the fallback chain, ahead of the configured
+   * fallbacks. Never throws: an unreadable pool degrades to the route without
+   * the pool, which uses the provider's default connection.
+   */
+  private async expandPoolRoutes(
+    tenantId: string,
+    agentId: string,
+    resolved: ResolvedRouting,
+  ): Promise<ResolvedRouting> {
+    const routes = [resolved.route, ...(resolved.fallback_routes ?? [])];
+    if (!routes.some((route) => route?.pool)) return resolved;
+    const expand = async (route: ModelRoute): Promise<ModelRoute[]> => {
+      if (!route.pool) return [route];
+      const { pool: _pool, ...plain } = route;
+      if (!this.subscriptionPools) return [plain];
+      try {
+        const members = await this.subscriptionPools.expandRoute({ tenantId, agentId, route });
+        return members.length > 0 ? members : [plain];
+      } catch (error) {
+        this.logger.warn(
+          `Subscription pool ${route.pool} skipped: ${
+            error instanceof Error ? error.message : 'unknown error'
+          }`,
+        );
+        return [plain];
+      }
+    };
+    const primary = resolved.route ? await expand(resolved.route) : [];
+    const fallbacks: ModelRoute[] = [];
+    for (const route of resolved.fallback_routes ?? []) fallbacks.push(...(await expand(route)));
+    const chain: ModelRoute[] = [];
+    for (const route of [...primary.slice(1), ...fallbacks]) {
+      if (routeEquals(route, primary[0] ?? null)) continue;
+      if (chain.some((kept) => routeEquals(kept, route))) continue;
+      chain.push(route);
+    }
+    return {
+      ...resolved,
+      route: primary[0] ?? resolved.route,
+      fallback_routes: chain.length > 0 ? chain : null,
+    };
+  }
+
+  /**
    * The effective fallback routes `tryFallbackChain` will actually attempt,
    * after response-mode filtering. Empty when nothing remains. Callers use this
    * to decide whether a chain will run *before* starting work that only the
    * chain would record (see the credential-failure primary path).
    */
-  private async cycledSubscriptionLabel(
-    tenantId: string,
-    agentId: string,
-    route: { provider: string; authType: AuthType; keyLabel?: string | null },
-  ): Promise<string | undefined> {
-    if (!this.subscriptionPools) return undefined;
-    try {
-      return await this.subscriptionPools.cycledLabel({
-        tenantId,
-        agentId,
-        provider: route.provider,
-        authType: route.authType,
-        pinnedLabel: route.keyLabel,
-      });
-    } catch (error) {
-      this.logger.warn(
-        `Subscription pool cycle skipped for ${route.provider}: ${
-          error instanceof Error ? error.message : 'unknown error'
-        }`,
-      );
-      return undefined;
-    }
-  }
-
-  private async withSubscriptionBackups(
-    tenantId: string,
-    agentId: string,
-    provider: string,
-    authType: AuthType | undefined,
-    model: string,
-    excludeLabel: string | undefined,
-    existing: NonNullable<ResolvedRouting['fallback_routes']>,
-  ): Promise<NonNullable<ResolvedRouting['fallback_routes']>> {
-    if (!this.subscriptionPools) return existing;
-    try {
-      return await this.subscriptionPools.withBackups({
-        tenantId,
-        agentId,
-        provider,
-        authType,
-        model,
-        excludeLabel,
-        existing,
-      });
-    } catch (error) {
-      this.logger.warn(
-        `Subscription pool backups skipped for ${provider}: ${
-          error instanceof Error ? error.message : 'unknown error'
-        }`,
-      );
-      return existing;
-    }
-  }
-
   private effectiveFallbackRoutes(
     resolved: ResolvedRouting,
   ): NonNullable<ResolvedRouting['fallback_routes']> {
@@ -1416,15 +1394,7 @@ export class ProxyService {
     // promoted to primary. Reloading the persisted tier here would retry that
     // promoted route as its own fallback and could resurrect routes the
     // resolver deliberately skipped.
-    const fallbackRoutes = await this.withSubscriptionBackups(
-      tenantId,
-      agentId,
-      resolved.route?.provider ?? '',
-      resolved.route?.authType,
-      primaryModel,
-      args.primaryKeyLabel,
-      this.effectiveFallbackRoutes(resolved),
-    );
+    const fallbackRoutes = this.effectiveFallbackRoutes(resolved);
     if (fallbackRoutes.length === 0) return null;
     const fallbackModels = fallbackRoutes.map((r) => r.model);
 

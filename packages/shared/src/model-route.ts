@@ -5,6 +5,12 @@ export interface ModelRoute {
   authType: AuthType;
   model: string;
   keyLabel?: string | null;
+  /**
+   * Id of a named subscription pool. When set, the proxy expands this route
+   * into one hop per pool member (in the pool's order, or rotated in cycle
+   * mode) instead of using a single connection. `keyLabel` is ignored then.
+   */
+  pool?: string | null;
 }
 
 export function routeEquals(
@@ -16,7 +22,8 @@ export function routeEquals(
     a.provider.toLowerCase() === b.provider.toLowerCase() &&
     a.authType === b.authType &&
     a.model === b.model &&
-    normalizeKeyLabel(a.keyLabel) === normalizeKeyLabel(b.keyLabel)
+    normalizeKeyLabel(a.keyLabel) === normalizeKeyLabel(b.keyLabel) &&
+    normalizePool(a.pool) === normalizePool(b.pool)
   );
 }
 
@@ -24,6 +31,16 @@ function normalizeKeyLabel(label: string | null | undefined): string | null {
   if (label === null || label === undefined) return null;
   const trimmed = label.trim();
   return trimmed === '' ? null : trimmed.toLowerCase();
+}
+
+function normalizePool(pool: string | null | undefined): string | null {
+  if (pool === null || pool === undefined) return null;
+  const trimmed = pool.trim();
+  return trimmed === '' ? null : trimmed;
+}
+
+function isOptionalString(v: Record<string, unknown>, key: string): boolean {
+  return !(key in v) || v[key] === undefined || v[key] === null || typeof v[key] === 'string';
 }
 
 export function isModelRoute(value: unknown): value is ModelRoute {
@@ -35,14 +52,7 @@ export function isModelRoute(value: unknown): value is ModelRoute {
     typeof v.model !== 'string'
   )
     return false;
-  if (
-    'keyLabel' in v &&
-    v.keyLabel !== undefined &&
-    v.keyLabel !== null &&
-    typeof v.keyLabel !== 'string'
-  )
-    return false;
-  return true;
+  return isOptionalString(v, 'keyLabel') && isOptionalString(v, 'pool');
 }
 
 export function isModelRouteArray(value: unknown): value is ModelRoute[] {

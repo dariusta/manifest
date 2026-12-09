@@ -371,6 +371,7 @@ const RoutingPage: Component<{ agentName: string }> = (props) => {
     providerId,
     authType,
     providerKeyLabel,
+    poolId,
   ) => {
     setFallbackPickerTier(null);
     if (isSpecificityTier(tierId)) {
@@ -397,7 +398,14 @@ const RoutingPage: Component<{ agentName: string }> = (props) => {
       }
       return;
     }
-    return actions.handleAddFallback(tierId, modelName, providerId, authType, providerKeyLabel);
+    return actions.handleAddFallback(
+      tierId,
+      modelName,
+      providerId,
+      authType,
+      providerKeyLabel,
+      poolId,
+    );
   };
 
   const enabledProviderIds = () => new Set(enabledProviders()?.enabled ?? []);

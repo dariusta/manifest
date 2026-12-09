@@ -95,15 +95,16 @@ Paste an Ollama Cloud API key. Ollama Cloud accepts generic API-key formats; Man
 
 Sign in to OpenCode Go, copy your API key, and paste it into Manifest. Model discovery is dynamic. Depending on the model, Manifest can route through OpenAI-compatible or Anthropic-compatible wire formats.
 
-## Several subscriptions for one provider
+## Pools: several subscriptions as one fallback
 
-Connect each account as its own named connection (for example `victor` and `ada`). The Pool page, next to Subscriptions, shows a provider once it has two or more connections:
+Connect each account as its own named connection (for example `victor`, `ada` and `lin`). On the **Pool** page, next to Subscriptions, group a provider's accounts into named pools. A provider can have as many pools as you like, and one account can belong to several.
 
-- **Off** (the default) always uses the first connection. Other accounts are used only when a route pins them by name. This stays off until you turn it on, so an unassigned plan is never drained by accident.
-- **Backups** keeps the first connection as primary. If that attempt fails, Manifest tries the next connections in the order you set, then any cross-provider fallbacks.
-- **Cycle** starts each new request on the next connection, then falls back through the rest. A route that pins a name, such as `victor`, is never rotated away from; the other accounts still back it up.
+Each pool has its own order and mode:
 
-One failure tries at most 16 other subscriptions, so a large pool cannot turn one request into a long serial wait. Reorder the list to choose which accounts are tried first. Rename a connection, then pin that name when you pick the model in Routing.
+- **Backups** uses the first account; if that attempt fails, Manifest tries the next accounts in the pool's order.
+- **Cycle** starts each new request on the next account, then falls back through the rest.
+
+A pool does nothing until a route uses it. When you add a fallback in Routing, every pool appears on the Subscriptions tab as its own rows, for example **Anthropic · Pool: team**, under that provider's models. Picking one adds a fallback that tries the pool's accounts in order before moving on to the next fallback. One request tries at most 17 accounts from a pool, so a large pool cannot turn one request into a long serial wait. An account that is disconnected is skipped, and a spent account is tried last.
 
 ## Why mix subscriptions and API keys
 

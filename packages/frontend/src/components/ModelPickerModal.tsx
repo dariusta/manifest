@@ -38,9 +38,18 @@ const PICKER_MODEL_ROW_HEIGHT = 40;
 const PICKER_MODEL_ROW_HEIGHT_NARROW = 160;
 
 type ModalModel = { value: string; label: string; pricing: AvailableModel };
+/** Pool rows carry the id of the named subscription pool they route through. */
 type PickerItem =
-  | { kind: 'header'; provId: string; name: string }
-  | { kind: 'model'; provId: string; name: string; model: ModalModel };
+  | { kind: 'header'; provId: string; name: string; poolId?: string }
+  | { kind: 'model'; provId: string; name: string; model: ModalModel; poolId?: string };
+
+/** A named subscription pool the picker can offer as its own model rows. */
+export interface PickerPool {
+  id: string;
+  provider: string;
+  name: string;
+  members: string[];
+}
 
 interface Props {
   tierId: string;
@@ -50,6 +59,12 @@ interface Props {
   customProviders?: CustomProviderData[];
   connectedProviders?: RoutingProvider[];
   onSelect: (tierId: string, modelName: string, providerId: string, authType?: AuthType) => void;
+  /**
+   * Named subscription pools to list as their own rows on the Subscriptions
+   * tab. Pool rows only appear when {@link Props.onSelectPool} is set.
+   */
+  pools?: PickerPool[];
+  onSelectPool?: (tierId: string, modelName: string, providerId: string, poolId: string) => void;
   onClose: () => void;
   onConnectProviders?: () => void;
   onProviderRefreshed?: () => void | Promise<void>;
@@ -336,6 +351,14 @@ const ModelPickerModal: Component<Props> = (props) => {
     return groups;
   });
 
+  /** Pools offered as model rows: only on the Subscriptions tab, only when the caller handles a pool pick. */
+  const poolsForProvider = (provId: string): PickerPool[] => {
+    if (!props.onSelectPool || activeTab() !== 'subscription') return [];
+    return (props.pools ?? []).filter(
+      (pool) => pool.members.length > 0 && pool.provider.toLowerCase() === provId.toLowerCase(),
+    );
+  };
+
   const pickerItems = createMemo((): PickerItem[] => {
     const items: PickerItem[] = [];
     for (const group of groupedModels()) {
@@ -352,9 +375,28 @@ const ModelPickerModal: Component<Props> = (props) => {
           model,
         });
       }
+      for (const pool of poolsForProvider(group.provId)) {
+        const name = `${group.name} · Pool: ${pool.name}`;
+        items.push({ kind: 'header', provId: group.provId, name, poolId: pool.id });
+        for (const model of group.models) {
+          items.push({ kind: 'model', provId: group.provId, name, model, poolId: pool.id });
+        }
+      }
     }
     return items;
   });
+
+  /** "Fallback N" when this exact pool route is already in the tier. */
+  const poolRole = (modelName: string, providerId: string, poolId: string): string | null => {
+    const t = props.tiers.find((r) => r.tier === props.tierId);
+    const idx = (t?.fallback_routes ?? []).findIndex(
+      (r) =>
+        r.model === modelName &&
+        r.provider.toLowerCase() === providerId.toLowerCase() &&
+        r.pool === poolId,
+    );
+    return idx === -1 ? null : `Fallback ${idx + 1}`;
+  };
 
   const pickerItemHeight = (item: PickerItem) =>
     item.kind === 'header'
@@ -704,7 +746,9 @@ const ModelPickerModal: Component<Props> = (props) => {
                       : providerIcon(item.provId, 16)}
                   </span>
                   <span class="routing-modal__group-name">{item.name}</span>
-                  <Show when={props.agentName && !item.provId.startsWith('custom:')}>
+                  <Show
+                    when={props.agentName && !item.poolId && !item.provId.startsWith('custom:')}
+                  >
                     <button
                       class="routing-modal__group-refresh"
                       disabled={refreshingProvId() !== null}
@@ -748,13 +792,26 @@ const ModelPickerModal: Component<Props> = (props) => {
                       disabled={disabled()}
                       title={disabledReason() ?? undefined}
                       onClick={() =>
-                        props.onSelect(props.tierId, model.value, item.provId, activeTab())
+                        item.poolId
+                          ? props.onSelectPool?.(
+                              props.tierId,
+                              model.value,
+                              item.provId,
+                              item.poolId,
+                            )
+                          : props.onSelect(props.tierId, model.value, item.provId, activeTab())
                       }
                     >
                       <span class="routing-modal__model-left">
                         <span class="routing-modal__model-label">
                           {model.label}
-                          <Show when={modelRole(model.value, item.provId, activeTab())}>
+                          <Show
+                            when={
+                              item.poolId
+                                ? poolRole(model.value, item.provId, item.poolId)
+                                : modelRole(model.value, item.provId, activeTab())
+                            }
+                          >
                             {(role) => <span class="routing-modal__role-tag">{role()}</span>}
                           </Show>
                         </span>

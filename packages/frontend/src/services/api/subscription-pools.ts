@@ -1,39 +1,40 @@
 import { fetchJson, fetchMutate } from './core.js';
 import type { SubscriptionPoolMode } from '../subscription-pool.js';
 
-export interface SubscriptionPoolSetting {
+/** One named pool of a provider's subscription accounts, in try order. */
+export interface SubscriptionPool {
+  id: string;
   provider: string;
+  name: string;
   mode: SubscriptionPoolMode;
+  members: string[];
 }
+
+const BASE = '/providers/subscription-pools';
 
 export function listSubscriptionPools() {
-  return fetchJson<{ pools: SubscriptionPoolSetting[] }>(
-    '/providers/subscription-pools',
-    undefined,
-    {
-      cache: false,
-    },
-  );
+  return fetchJson<{ pools: SubscriptionPool[] }>(BASE, undefined, { cache: false });
 }
 
-export function setSubscriptionPool(provider: string, mode: SubscriptionPoolMode) {
-  return fetchMutate<SubscriptionPoolSetting>(
-    `/providers/${encodeURIComponent(provider)}/subscription-pool`,
-    {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode }),
-    },
-  );
+export function createSubscriptionPool(input: Omit<SubscriptionPool, 'id'>) {
+  return fetchMutate<SubscriptionPool>(BASE, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
 }
 
-export function reorderSubscriptionConnections(provider: string, labels: string[]) {
-  return fetchMutate<Array<{ id: string; label: string; priority: number }>>(
-    `/providers/${encodeURIComponent(provider)}/keys/order`,
-    {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ labels, authType: 'subscription' }),
-    },
-  );
+export function updateSubscriptionPool(
+  id: string,
+  input: Partial<Pick<SubscriptionPool, 'name' | 'mode' | 'members'>>,
+) {
+  return fetchMutate<SubscriptionPool>(`${BASE}/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+}
+
+export function deleteSubscriptionPool(id: string) {
+  return fetchMutate<{ ok: boolean }>(`${BASE}/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }

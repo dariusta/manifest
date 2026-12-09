@@ -1615,6 +1615,7 @@ describe('Routing page', () => {
         'openai',
         'api_key',
         undefined,
+        undefined,
       );
     });
     // No specificity persist should occur for a non-spec tier.

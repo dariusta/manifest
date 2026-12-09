@@ -1537,4 +1537,99 @@ describe('ModelPickerModal', () => {
     });
   });
 
+
+  describe('subscription pools', () => {
+    const pools = [
+      { id: 'pool-1', provider: 'anthropic', name: 'team', members: ['victor', 'ada'] },
+      { id: 'pool-2', provider: 'anthropic', name: 'empty', members: [] },
+      { id: 'pool-3', provider: 'openai', name: 'other', members: ['x'] },
+    ];
+    const poolTier = {
+      tier: 'default',
+      fallback_routes: [
+        { provider: 'anthropic', authType: 'subscription', model: 'claude-opus', pool: 'pool-1' },
+      ],
+    } as unknown as TierAssignment;
+
+    it('lists each pool as its own rows and picks the pool with the model', () => {
+      const onSelect = vi.fn();
+      const onSelectPool = vi.fn();
+      const { container } = render(() => (
+        <ModelPickerModal
+          tierId="default"
+          agentName="demo"
+          models={baseModels}
+          tiers={[poolTier]}
+          connectedProviders={subAndApi}
+          pools={pools}
+          onSelectPool={onSelectPool}
+          onSelect={onSelect}
+          onClose={vi.fn()}
+        />
+      ));
+
+      const headers = Array.from(container.querySelectorAll('.routing-modal__group-name')).map(
+        (el) => el.textContent,
+      );
+      expect(headers).toContain('Anthropic · Pool: team');
+      expect(headers.some((h) => h?.includes('Pool: empty'))).toBe(false);
+      expect(headers.some((h) => h?.includes('Pool: other'))).toBe(false);
+
+      const rows = Array.from(container.querySelectorAll('.routing-modal__model'));
+      const poolRow = rows[rows.length - 1] as HTMLButtonElement;
+      expect(poolRow.textContent).toContain('Fallback 1');
+      fireEvent.click(poolRow);
+      expect(onSelectPool).toHaveBeenCalledWith('default', 'claude-opus', 'anthropic', 'pool-1');
+      expect(onSelect).not.toHaveBeenCalled();
+
+      fireEvent.click(rows[0] as HTMLButtonElement);
+      expect(onSelect).toHaveBeenCalledWith('default', 'claude-opus', 'anthropic', 'subscription');
+    });
+
+    it('shows no pool rows without a pool handler, or with no matching tier', () => {
+      const first = render(() => (
+        <ModelPickerModal
+          tierId="default"
+          models={baseModels}
+          tiers={[]}
+          connectedProviders={subAndApi}
+          pools={pools}
+          onSelect={vi.fn()}
+          onClose={vi.fn()}
+        />
+      ));
+      expect(first.container.textContent).not.toContain('Pool: team');
+      first.unmount();
+
+      const { container } = render(() => (
+        <ModelPickerModal
+          tierId="default"
+          models={baseModels}
+          tiers={[]}
+          connectedProviders={subAndApi}
+          onSelectPool={vi.fn()}
+          onSelect={vi.fn()}
+          onClose={vi.fn()}
+        />
+      ));
+      expect(container.textContent).not.toContain('Pool:');
+    });
+
+    it('lists pool rows without a role tag when the tier does not use that pool', () => {
+      const { container } = render(() => (
+        <ModelPickerModal
+          tierId="default"
+          models={baseModels}
+          tiers={[]}
+          connectedProviders={subAndApi}
+          pools={pools}
+          onSelectPool={vi.fn()}
+          onSelect={vi.fn()}
+          onClose={vi.fn()}
+        />
+      ));
+      const rows = Array.from(container.querySelectorAll('.routing-modal__model'));
+      expect(rows[rows.length - 1]?.textContent).not.toContain('Fallback');
+    });
+  });
 });

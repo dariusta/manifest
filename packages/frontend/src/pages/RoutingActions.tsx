@@ -171,6 +171,7 @@ export function createRoutingActions(input: RoutingActionsInput) {
     providerId: string,
     authType?: AuthType,
     providerKeyLabel?: string,
+    poolId?: string,
   ) => {
     const tier = getTier(tierId);
     const currentRoutes = tier?.fallback_routes ?? [];
@@ -186,14 +187,18 @@ export function createRoutingActions(input: RoutingActionsInput) {
     // expose gpt-4o), which causes unambiguousRoute() to return null and
     // silently drop the save.
     const effectiveAuth = authType ?? 'api_key';
-    const newRoute: ModelRoute = providerKeyLabel
-      ? {
-          provider: providerId,
-          authType: effectiveAuth,
-          model: modelName,
-          keyLabel: providerKeyLabel,
-        }
-      : { provider: providerId, authType: effectiveAuth, model: modelName };
+    // A pool route names the pool instead of one account; the proxy expands
+    // it into one hop per pool member.
+    const newRoute: ModelRoute = poolId
+      ? { provider: providerId, authType: effectiveAuth, model: modelName, pool: poolId }
+      : providerKeyLabel
+        ? {
+            provider: providerId,
+            authType: effectiveAuth,
+            model: modelName,
+            keyLabel: providerKeyLabel,
+          }
+        : { provider: providerId, authType: effectiveAuth, model: modelName };
     // Dedupe against existing fallbacks on the full route tuple. Same model
     // on a different (provider, authType, keyLabel) is intentionally still
     // allowed — the primary blocks one slot, fallbacks can fill the rest.
@@ -202,7 +207,8 @@ export function createRoutingActions(input: RoutingActionsInput) {
         r.provider.toLowerCase() === newRoute.provider.toLowerCase() &&
         r.authType === newRoute.authType &&
         r.model === newRoute.model &&
-        (r.keyLabel ?? null) === (newRoute.keyLabel ?? null),
+        (r.keyLabel ?? null) === (newRoute.keyLabel ?? null) &&
+        (r.pool ?? null) === (newRoute.pool ?? null),
     );
     if (isDuplicate) return;
     const updatedRoutes = [...currentRoutes, newRoute];

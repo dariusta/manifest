@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   dropSlotFor,
-  moveLabel,
   poolGroups,
   reorderAtSlot,
   type PoolConnection,
@@ -17,15 +16,14 @@ const connection = (overrides: Partial<PoolConnection> = {}): PoolConnection => 
 });
 
 describe('poolGroups', () => {
-  it('groups only active subscriptions and ignores a single connection', () => {
+  it('keeps active subscriptions, including a provider with one account', () => {
     expect(
       poolGroups([
         connection(),
         connection({ auth_type: 'api_key', label: 'key' }),
         connection({ is_active: false, label: 'old' }),
-        connection({ provider: 'openai', label: 'only' }),
-      ]),
-    ).toEqual([]);
+      ]).map((group) => [group.provider, group.connections.map((item) => item.label)]),
+    ).toEqual([['anthropic', ['victor']]]);
   });
 
   it('orders connections by priority and providers by name', () => {
@@ -61,13 +59,3 @@ describe('reorderAtSlot', () => {
     expect(reorderAtSlot([], 0, 0)).toBeNull();
   });
 });
-
-describe('moveLabel', () => {
-  it('swaps a label and refuses a move past either end or an unknown name', () => {
-    expect(moveLabel(['victor', 'ada'], 'ada', -1)).toEqual(['ada', 'victor']);
-    expect(moveLabel(['victor', 'ada'], 'victor', -1)).toBeNull();
-    expect(moveLabel(['victor', 'ada'], 'ada', 1)).toBeNull();
-    expect(moveLabel(['victor', 'ada'], 'missing', 1)).toBeNull();
-  });
-});
-

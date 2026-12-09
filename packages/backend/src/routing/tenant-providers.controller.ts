@@ -34,6 +34,11 @@ import {
   RenameProviderKeyDto,
   ReorderProviderKeysDto,
 } from './dto/routing.dto';
+import {
+  CreateSubscriptionPoolDto,
+  SubscriptionPoolIdParamDto,
+  UpdateSubscriptionPoolDto,
+} from './dto/subscription-pool.dto';
 
 /**
  * Tenant-level provider management endpoints.
@@ -264,18 +269,30 @@ export class TenantProvidersController {
     return { pools: await this.poolService().list(this.requireTenant(ctx)) };
   }
 
-  @Put(':provider/subscription-pool')
-  async setSubscriptionPool(
+  @Post('subscription-pools')
+  async createSubscriptionPool(
     @TenantCtx() ctx: TenantContext,
-    @Param('provider') provider: string,
-    @Body() body: { mode?: unknown },
+    @Body() body: CreateSubscriptionPoolDto,
   ) {
-    const saved = await this.poolService().setMode(
-      this.requireTenant(ctx),
-      provider,
-      this.poolService().requireMode(body.mode),
-    );
-    return saved;
+    return this.poolService().create(this.requireTenant(ctx), body);
+  }
+
+  @Patch('subscription-pools/:id')
+  async updateSubscriptionPool(
+    @TenantCtx() ctx: TenantContext,
+    @Param() params: SubscriptionPoolIdParamDto,
+    @Body() body: UpdateSubscriptionPoolDto,
+  ) {
+    return this.poolService().update(this.requireTenant(ctx), params.id, body);
+  }
+
+  @Delete('subscription-pools/:id')
+  async deleteSubscriptionPool(
+    @TenantCtx() ctx: TenantContext,
+    @Param() params: SubscriptionPoolIdParamDto,
+  ) {
+    await this.poolService().remove(this.requireTenant(ctx), params.id);
+    return { ok: true };
   }
 
   @Put(':provider/keys/order')

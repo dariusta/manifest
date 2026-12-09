@@ -1,32 +1,50 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { randomUUID } from 'crypto';
 import { Repository } from 'typeorm';
-import type { AuthType, ModelRoute } from 'manifest-shared';
+import type { ModelRoute } from 'manifest-shared';
 import { SubscriptionPool } from '../../entities/subscription-pool.entity';
 import { ProviderKeyService } from './provider-key.service';
 import { ProviderCredentialHealthService } from './provider-credential-health.service';
 import {
-  parseSubscriptionPoolMode,
-  pickCycledMember,
-  subscriptionBackupRoutes,
+  normalizeMemberLabels,
+  orderPoolMembers,
+  SUBSCRIPTION_POOL_MAX_MEMBERS,
+  SUBSCRIPTION_POOL_NAME_MAX_LENGTH,
   type PoolMember,
   type SubscriptionPoolMode,
 } from './subscription-pool';
 
 export interface SubscriptionPoolView {
+  id: string;
   provider: string;
+  name: string;
   mode: SubscriptionPoolMode;
+  members: string[];
 }
 
+export interface SubscriptionPoolInput {
+  provider: string;
+  name: string;
+  mode: SubscriptionPoolMode;
+  members: string[];
+}
+
+export type SubscriptionPoolUpdate = Partial<Omit<SubscriptionPoolInput, 'provider'>>;
+
 /**
- * Operator-chosen sharing policy for a provider's subscription connections.
- * The proxy asks this before it picks a primary label and again when it
- * builds the fallback chain. A missing row is `off`.
+ * Named pools of one provider's subscription connections. A pool is inert
+ * until a route names it; the proxy then calls {@link expandRoute} to turn
+ * that route into one hop per member.
  */
 @Injectable()
 export class SubscriptionPoolService {
-  /** Per-process cycle cursor. A restart starts over at the first connection. */
+  /** Per-process cycle cursor per pool. A restart starts each pool over. */
   private readonly cursors = new Map<string, number>();
 
   constructor(
@@ -39,138 +57,161 @@ export class SubscriptionPoolService {
   async list(tenantId: string): Promise<SubscriptionPoolView[]> {
     const rows = await this.pools.find({ where: { tenant_id: tenantId } });
     return rows
-      .map((row) => ({ provider: row.provider, mode: row.mode }))
-      .sort((a, b) => a.provider.localeCompare(b.provider));
+      .map(toView)
+      .sort((a, b) => a.provider.localeCompare(b.provider) || a.name.localeCompare(b.name));
   }
 
-  async getMode(tenantId: string, provider: string): Promise<SubscriptionPoolMode> {
-    const row = await this.findRow(tenantId, provider);
-    return row?.mode ?? 'off';
-  }
-
-  async setMode(
-    tenantId: string,
-    provider: string,
-    mode: SubscriptionPoolMode,
-  ): Promise<SubscriptionPoolView> {
-    const canonical = canonicalProvider(provider);
-    const now = new Date().toISOString();
-    const existing = await this.findRow(tenantId, canonical);
-    if (existing) {
-      existing.mode = mode;
-      existing.updated_at = now;
-      await this.pools.save(existing);
-      return { provider: existing.provider, mode };
-    }
-    const created = await this.pools.save(
+  async create(tenantId: string, input: SubscriptionPoolInput): Promise<SubscriptionPoolView> {
+    const provider = canonicalProvider(input.provider);
+    const name = this.requireName(input.name);
+    await this.requireUniqueName(tenantId, provider, name);
+    const members = await this.requireMembers(tenantId, provider, input.members);
+    const row = await this.pools.save(
       this.pools.create({
         id: randomUUID(),
         tenant_id: tenantId,
-        provider: canonical,
-        mode,
-        updated_at: now,
+        provider,
+        name,
+        mode: input.mode,
+        members,
+        updated_at: new Date().toISOString(),
       }),
     );
-    return { provider: created.provider, mode: created.mode };
+    return toView(row);
+  }
+
+  async update(
+    tenantId: string,
+    id: string,
+    input: SubscriptionPoolUpdate,
+  ): Promise<SubscriptionPoolView> {
+    const row = await this.requirePool(tenantId, id);
+    if (input.name !== undefined) {
+      const name = this.requireName(input.name);
+      if (name.toLowerCase() !== row.name.toLowerCase()) {
+        await this.requireUniqueName(tenantId, row.provider, name);
+      }
+      row.name = name;
+    }
+    if (input.mode !== undefined) row.mode = input.mode;
+    if (input.members !== undefined) {
+      row.members = await this.requireMembers(tenantId, row.provider, input.members);
+    }
+    row.updated_at = new Date().toISOString();
+    return toView(await this.pools.save(row));
+  }
+
+  async remove(tenantId: string, id: string): Promise<void> {
+    const row = await this.requirePool(tenantId, id);
+    await this.pools.remove(row);
+    this.cursors.delete(id);
   }
 
   /**
-   * Label to pin as the primary when cycle mode is on and the route did not
-   * already name a connection. Returns undefined to keep the priority-0 key.
+   * One route per pool member, in the order this request should try them.
+   * Returns [] when the route names no usable pool (missing, another
+   * provider's, not a subscription route, or no member still connected); the
+   * caller then falls back to the plain route.
    */
-  async cycledLabel(input: {
+  async expandRoute(input: {
     tenantId: string;
     agentId?: string;
-    provider: string;
-    authType?: AuthType;
-    pinnedLabel?: string | null;
-  }): Promise<string | undefined> {
-    if (input.pinnedLabel?.trim()) return undefined;
-    if (input.authType !== 'subscription') return undefined;
-    const mode = await this.getMode(input.tenantId, input.provider);
-    if (mode !== 'cycle') return undefined;
-    const members = await this.members(
-      input.tenantId,
-      input.provider,
-      input.authType,
-      input.agentId,
-    );
-    const cursorKey = this.cursorKey(input.tenantId, input.provider);
-    const picked = pickCycledMember(members, this.cursors.get(cursorKey) ?? 0);
-    if (!picked) return undefined;
-    this.cursors.set(cursorKey, picked.nextCursor);
-    return picked.label;
-  }
-
-  /**
-   * Fallback routes with same-provider subscription backups inserted first.
-   * Unchanged when the pool is off or the hop is not a subscription.
-   */
-  async withBackups(input: {
-    tenantId: string;
-    agentId?: string;
-    provider: string;
-    authType?: AuthType;
-    model: string;
-    excludeLabel?: string | null;
-    existing: ModelRoute[];
+    route: ModelRoute;
   }): Promise<ModelRoute[]> {
-    if (input.authType !== 'subscription') return input.existing;
-    const mode = await this.getMode(input.tenantId, input.provider);
-    if (mode === 'off') return input.existing;
-    const members = await this.members(
+    const { route } = input;
+    if (!route.pool || route.authType !== 'subscription') return [];
+    const pool = await this.pools.findOne({ where: { id: route.pool, tenant_id: input.tenantId } });
+    if (!pool || pool.provider !== route.provider.toLowerCase()) return [];
+    const keys = await this.providerKeys.getProviderKeys(
       input.tenantId,
-      input.provider,
-      input.authType,
+      route.provider,
+      'subscription',
       input.agentId,
     );
-    return subscriptionBackupRoutes({
-      provider: input.provider,
-      authType: input.authType,
-      model: input.model,
-      mode,
-      members,
-      excludeLabel: input.excludeLabel,
-      existing: input.existing,
-    });
+    const byLabel = new Map(
+      keys
+        .filter((key) => key.apiKey !== null && key.label.trim() !== '')
+        .map((key) => [key.label.toLowerCase(), key.label]),
+    );
+    const members: PoolMember[] = [];
+    for (const stored of pool.members) {
+      const label = byLabel.get(stored.toLowerCase());
+      if (!label) continue;
+      members.push({
+        label,
+        exhausted: this.credentialHealth.isExhausted({
+          tenantId: input.tenantId,
+          provider: route.provider,
+          authType: 'subscription',
+          label,
+        }),
+      });
+    }
+    const ordered = orderPoolMembers(members, pool.mode, this.cursors.get(pool.id) ?? 0);
+    if (pool.mode === 'cycle' && members.length > 0) this.cursors.set(pool.id, ordered.nextCursor);
+    const { pool: _pool, ...plain } = route;
+    return ordered.labels.map((keyLabel) => ({ ...plain, keyLabel }));
   }
 
-  /** Rejects a mode the wire format does not know. Used by the HTTP boundary. */
-  requireMode(value: unknown): SubscriptionPoolMode {
-    const mode = parseSubscriptionPoolMode(value);
-    if (!mode) throw new BadRequestException('mode must be off, failover, or cycle');
-    return mode;
+  private requireName(raw: string): string {
+    const name = raw.trim();
+    if (!name) throw new BadRequestException('Pool name is required');
+    if (name.length > SUBSCRIPTION_POOL_NAME_MAX_LENGTH) {
+      throw new BadRequestException(
+        `Pool name must be at most ${SUBSCRIPTION_POOL_NAME_MAX_LENGTH} characters`,
+      );
+    }
+    return name;
   }
 
-  private async members(
+  private async requireUniqueName(tenantId: string, provider: string, name: string): Promise<void> {
+    const rows = await this.pools.find({ where: { tenant_id: tenantId, provider } });
+    if (rows.some((row) => row.name.toLowerCase() === name.toLowerCase())) {
+      throw new ConflictException(`A ${provider} pool named "${name}" already exists`);
+    }
+  }
+
+  /** Members must be subscription connections of this provider, by label. */
+  private async requireMembers(
     tenantId: string,
     provider: string,
-    authType: AuthType,
-    agentId?: string,
-  ): Promise<PoolMember[]> {
-    const keys = await this.providerKeys.getProviderKeys(tenantId, provider, authType, agentId);
-    return keys
-      .filter((key) => key.apiKey !== null && key.label.trim() !== '')
-      .map((key) => ({
-        label: key.label,
-        exhausted: this.credentialHealth.isExhausted({
-          tenantId,
-          provider,
-          authType,
-          label: key.label,
-        }),
-      }));
-  }
-
-  private async findRow(tenantId: string, provider: string): Promise<SubscriptionPool | null> {
-    return this.pools.findOne({
-      where: { tenant_id: tenantId, provider: canonicalProvider(provider) },
+    labels: readonly string[],
+  ): Promise<string[]> {
+    const members = normalizeMemberLabels(labels);
+    if (!members || members.length === 0) {
+      throw new BadRequestException('A pool needs at least one connection');
+    }
+    if (members.length > SUBSCRIPTION_POOL_MAX_MEMBERS) {
+      throw new BadRequestException(
+        `A pool can hold at most ${SUBSCRIPTION_POOL_MAX_MEMBERS} connections`,
+      );
+    }
+    const keys = await this.providerKeys.getProviderKeys(tenantId, provider, 'subscription');
+    const known = new Map(keys.map((key) => [key.label.toLowerCase(), key.label]));
+    return members.map((label) => {
+      const match = known.get(label.toLowerCase());
+      if (!match) {
+        throw new BadRequestException(`"${label}" is not a ${provider} subscription connection`);
+      }
+      return match;
     });
   }
 
-  private cursorKey(tenantId: string, provider: string): string {
-    return `${tenantId}\0${canonicalProvider(provider)}`;
+  private async requirePool(tenantId: string, id: string): Promise<SubscriptionPool> {
+    const row = await this.pools.findOne({ where: { id, tenant_id: tenantId } });
+    if (!row) throw new NotFoundException('Pool not found');
+    return row;
   }
+}
+
+function toView(row: SubscriptionPool): SubscriptionPoolView {
+  return {
+    id: row.id,
+    provider: row.provider,
+    name: row.name,
+    mode: row.mode,
+    members: Array.isArray(row.members) ? row.members : [],
+  };
 }
 
 export function canonicalProvider(provider: string): string {

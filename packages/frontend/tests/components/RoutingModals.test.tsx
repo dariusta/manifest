@@ -20,6 +20,8 @@ vi.mock('../../src/components/ModelPickerModal.js', () => ({
         (props.connectedProviders as { length: number } | undefined)?.length ?? 0,
       requiredCapability: props.requiredCapability,
       providerRefreshed: props.onProviderRefreshed,
+      poolCount: (props.pools as { length: number } | undefined)?.length ?? 0,
+      hasPoolHandler: typeof props.onSelectPool === 'function',
     });
     return (
       <div
@@ -35,6 +37,19 @@ vi.mock('../../src/components/ModelPickerModal.js', () => ({
       >
         picker
         <button
+          data-testid={`picker-pool-${props.tierId}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            (
+              props.onSelectPool as
+                | ((id: string, m: string, p: string, pool: string) => void)
+                | undefined
+            )?.(props.tierId as string, 'claude-opus', 'anthropic', 'pool-1');
+          }}
+        >
+          pool
+        </button>
+        <button
           data-testid={`picker-close-${props.tierId}`}
           onClick={() => (props.onClose as () => void)()}
         >
@@ -49,6 +64,11 @@ vi.mock('../../src/components/ModelPickerModal.js', () => ({
       </div>
     );
   },
+}));
+
+const mockListSubscriptionPools = vi.fn();
+vi.mock('../../src/services/api/subscription-pools.js', () => ({
+  listSubscriptionPools: (...args: unknown[]) => mockListSubscriptionPools(...args),
 }));
 
 const psmProps: Array<Record<string, unknown>> = [];
@@ -504,6 +524,53 @@ describe('RoutingModals', () => {
     fireEvent.click(await findByTestId('picker-connect-coding'));
     expect(onSpecificityDropdownClose).toHaveBeenCalled();
     expect(mockNavigate).toHaveBeenCalledWith('/harnesses/demo/providers');
+  });
+
+  describe('subscription pools in the fallback picker', () => {
+    beforeEach(() => {
+      mockListSubscriptionPools.mockReset();
+    });
+
+    it('offers pools and adds a pool fallback', async () => {
+      mockListSubscriptionPools.mockResolvedValue({
+        pools: [{ id: 'pool-1', provider: 'anthropic', name: 'team', mode: 'failover', members: ['v'] }],
+      });
+      const onAddFallback = vi.fn();
+      const onFallbackPickerClose = vi.fn();
+      const { getByTestId } = render(() => (
+        <RoutingModals
+          {...makeProps({ fallbackPickerTier: () => 'simple', onAddFallback, onFallbackPickerClose })}
+        />
+      ));
+      await waitForPicker();
+      await waitFor(() => expect(pickerCalls.at(-1)?.poolCount).toBe(1));
+      expect(pickerCalls.at(-1)?.hasPoolHandler).toBe(true);
+      fireEvent.click(getByTestId('picker-pool-simple'));
+      expect(onFallbackPickerClose).toHaveBeenCalled();
+      expect(onAddFallback).toHaveBeenCalledWith(
+        'simple',
+        'claude-opus',
+        'anthropic',
+        'subscription',
+        undefined,
+        'pool-1',
+      );
+    });
+
+    it('hides pool rows when pools fail to load or the tier is task-specific', async () => {
+      mockListSubscriptionPools.mockRejectedValue(new Error('down'));
+      const first = render(() => (
+        <RoutingModals {...makeProps({ fallbackPickerTier: () => 'simple' })} />
+      ));
+      await waitForPicker();
+      await waitFor(() => expect(mockListSubscriptionPools).toHaveBeenCalled());
+      expect(pickerCalls.at(-1)?.poolCount).toBe(0);
+      first.unmount();
+
+      render(() => <RoutingModals {...makeProps({ fallbackPickerTier: () => 'coding' })} />);
+      await waitFor(() => expect(pickerCalls.at(-1)?.tierId).toBe('coding'));
+      expect(pickerCalls.at(-1)?.hasPoolHandler).toBe(false);
+    });
   });
 
   it('calls onAddFallback when fallback picker selects a model', async () => {

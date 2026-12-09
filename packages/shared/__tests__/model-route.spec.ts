@@ -226,3 +226,20 @@ describe('legacyToRoute / routeToLegacy round-trip', () => {
     expect(legacyToRoute(routeToLegacy(null))).toBeNull();
   });
 });
+
+describe('pool routes', () => {
+  const base: ModelRoute = { provider: 'anthropic', authType: 'subscription', model: 'claude' };
+
+  it('treats routes to different pools as different and blank pools as none', () => {
+    expect(routeEquals({ ...base, pool: 'a' }, { ...base, pool: 'a' })).toBe(true);
+    expect(routeEquals({ ...base, pool: 'a' }, { ...base, pool: 'b' })).toBe(false);
+    expect(routeEquals({ ...base, pool: '  ' }, { ...base, pool: null })).toBe(true);
+    expect(routeEquals({ ...base, pool: 'a' }, base)).toBe(false);
+  });
+
+  it('accepts a string or empty pool and rejects any other type', () => {
+    expect(isModelRoute({ ...base, pool: 'a' })).toBe(true);
+    expect(isModelRoute({ ...base, pool: null })).toBe(true);
+    expect(isModelRoute({ ...base, pool: 7 })).toBe(false);
+  });
+});

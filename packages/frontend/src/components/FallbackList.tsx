@@ -1,4 +1,5 @@
-import { createSignal, For, Show, type Component } from 'solid-js';
+import { createResource, createSignal, For, Show, type Component } from 'solid-js';
+import { listSubscriptionPools } from '../services/api/subscription-pools.js';
 import {
   clearFallbacks,
   setFallbacks,
@@ -106,6 +107,20 @@ const FallbackUndoIcon: Component<{ size: 20 | 16; class?: string }> = (p) => (
 
 const FallbackList: Component<FallbackListProps> = (props) => {
   const [removingIndex, setRemovingIndex] = createSignal<number | null>(null);
+  // Names for fallbacks that route through a named subscription pool. Only
+  // fetched when one does; a failed read falls back to a generic label.
+  const [pools] = createResource(
+    () => ((props.fallbackRoutes ?? []).some((route) => route?.pool) ? 'pools' : false),
+    async () => {
+      try {
+        return (await listSubscriptionPools()).pools;
+      } catch {
+        return [];
+      }
+    },
+  );
+  const poolName = (id: string) =>
+    (pools.latest ?? []).find((pool) => pool.id === id)?.name ?? 'pool';
   const [dragIndex, setDragIndex] = createSignal<number | null>(null);
   const [dropSlot, setDropSlot] = createSignal<number | null>(null);
   const [reorderingIndex, setReorderingIndex] = createSignal<number | null>(null);
@@ -511,7 +526,17 @@ const FallbackList: Component<FallbackListProps> = (props) => {
                       <Show when={skippedInStream(model(), i())}>
                         <span class="routing-card__skipped-badge">Skipped in Stream</span>
                       </Show>
-                      <Show when={keys().length > 1}>
+                      <Show when={route()?.pool}>
+                        {(poolId) => (
+                          <span
+                            class="fallback-list__key-chip"
+                            title="Tries each account in this pool, in the pool's order"
+                          >
+                            Pool: {poolName(poolId())}
+                          </span>
+                        )}
+                      </Show>
+                      <Show when={!route()?.pool && keys().length > 1}>
                         <RouteKeyChip
                           keys={keys()}
                           currentLabel={pinnedLabel() ?? undefined}

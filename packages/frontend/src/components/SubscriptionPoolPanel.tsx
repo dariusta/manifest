@@ -2,9 +2,11 @@ import { createResource, createSignal, For, Show, type Component } from 'solid-j
 import { providerIcon } from './ProviderIcon.jsx';
 import { toast } from '../services/toast-store.js';
 import {
+  createSubscriptionPool,
+  deleteSubscriptionPool,
   listSubscriptionPools,
-  reorderSubscriptionConnections,
-  setSubscriptionPool,
+  updateSubscriptionPool,
+  type SubscriptionPool,
 } from '../services/api/subscription-pools.js';
 import {
   dropSlotFor,
@@ -20,6 +22,13 @@ interface Props {
   connections: PoolConnection[];
   names: Record<string, string>;
   onChanged: () => void;
+}
+
+interface Draft {
+  provider: string;
+  name: string;
+  mode: SubscriptionPoolMode;
+  members: string[];
 }
 
 const Grip: Component = () => (
@@ -39,65 +48,115 @@ const Grip: Component = () => (
   </svg>
 );
 
+const errorText = (error: unknown, fallback: string) =>
+  error instanceof Error ? error.message : fallback;
+
 const SubscriptionPoolPanel: Component<Props> = (props) => {
   const groups = () => poolGroups(props.connections);
   const [pools, { refetch }] = createResource(
-    () =>
-      groups().length > 0
-        ? groups()
-            .map((group) => group.provider)
-            .join('\0')
-        : false,
+    () => (groups().length > 0 ? 'pools' : false),
     // A failed read must not throw into the route's Suspense: with no error
     // boundary that aborts the navigation and the sidebar click does nothing.
     async () => {
       try {
-        return { ...(await listSubscriptionPools()), failed: false };
+        return { pools: (await listSubscriptionPools()).pools, failed: false };
       } catch {
-        return { pools: [], failed: true };
+        return { pools: [] as SubscriptionPool[], failed: true };
       }
     },
   );
-  const [drag, setDrag] = createSignal<{ provider: string; index: number } | null>(null);
-  const [dropSlot, setDropSlot] = createSignal<number | null>(null);
+  const [draft, setDraft] = createSignal<Draft | null>(null);
   const [busy, setBusy] = createSignal<string | null>(null);
-  let listRef: HTMLDivElement | undefined;
+  const [drag, setDrag] = createSignal<{ poolId: string; index: number } | null>(null);
+  const [dropSlot, setDropSlot] = createSignal<number | null>(null);
+  const [confirmDelete, setConfirmDelete] = createSignal<string | null>(null);
 
-  const modeFor = (provider: string): SubscriptionPoolMode =>
-    pools()?.pools.find((pool) => pool.provider.toLowerCase() === provider.toLowerCase())?.mode ??
-    'off';
   const nameFor = (provider: string) => props.names[provider] ?? provider;
+  const poolsFor = (provider: string) =>
+    (pools()?.pools ?? []).filter((pool) => pool.provider === provider.toLowerCase());
+  const modeDetail = (mode: SubscriptionPoolMode) =>
+    SUBSCRIPTION_POOL_MODES.find((option) => option.mode === mode)!.detail;
 
-  const saveMode = async (provider: string, mode: SubscriptionPoolMode) => {
+  const run = async (key: string, action: () => Promise<unknown>, failure: string) => {
+    setBusy(key);
     try {
-      await setSubscriptionPool(provider, mode);
+      await action();
       await refetch();
       props.onChanged();
+      return true;
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Could not save the subscription pool');
-    }
-  };
-
-  const persistOrder = async (provider: string, labels: string[]) => {
-    setBusy(provider);
-    try {
-      await reorderSubscriptionConnections(provider, labels);
-      toast.success('Pool order updated');
-      props.onChanged();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Could not reorder connections');
+      toast.error(errorText(error, failure));
+      return false;
     } finally {
       setBusy(null);
     }
   };
 
-  const slotFor = (clientY: number, from: number): number | null => {
-    const cards = listRef?.querySelectorAll<HTMLElement>('.fallback-list__card');
-    if (!cards || cards.length === 0) return null;
+  const update = (
+    pool: SubscriptionPool,
+    input: Partial<Pick<SubscriptionPool, 'name' | 'mode' | 'members'>>,
+  ) => run(pool.id, () => updateSubscriptionPool(pool.id, input), 'Could not update the pool');
+
+  const startDraft = (provider: string, connections: PoolConnection[]) => {
+    setDraft({
+      provider,
+      name: poolsFor(provider).length === 0 ? 'Main' : '',
+      mode: 'failover',
+      members: connections.map((connection) => connection.label),
+    });
+  };
+
+  const toggleDraftMember = (label: string) => {
+    const current = draft();
+    if (!current) return;
+    const members = current.members.includes(label)
+      ? current.members.filter((member) => member !== label)
+      : [...current.members, label];
+    setDraft({ ...current, members });
+  };
+
+  const saveDraft = async () => {
+    const current = draft();
+    if (!current) return;
+    const created = await run(
+      'new',
+      () =>
+        createSubscriptionPool({
+          provider: current.provider,
+          name: current.name.trim(),
+          mode: current.mode,
+          members: current.members,
+        }),
+      'Could not create the pool',
+    );
+    if (created) {
+      setDraft(null);
+      toast.success(`Pool "${current.name.trim()}" created`);
+    }
+  };
+
+  const removePool = async (pool: SubscriptionPool) => {
+    if (confirmDelete() !== pool.id) {
+      setConfirmDelete(pool.id);
+      return;
+    }
+    setConfirmDelete(null);
+    await run(pool.id, () => deleteSubscriptionPool(pool.id), 'Could not delete the pool');
+  };
+
+  const reorder = (pool: SubscriptionPool, from: number, slot: number | null) => {
+    if (slot === null || busy()) return;
+    const next = reorderAtSlot(pool.members, from, slot);
+    if (next) void update(pool, { members: next });
+  };
+
+  const slotFromEvent = (event: DragEvent, from: number) => {
+    const list = event.currentTarget as HTMLElement;
+    const cards = [...list.querySelectorAll<HTMLElement>('.fallback-list__card')];
     return dropSlotFor(
-      clientY,
+      event.clientY,
       from,
-      [...cards].map((card, i) => {
+      cards.map((card, i) => {
         const rect = card.getBoundingClientRect();
         return rect.height === 0 ? i * 20 + 10 : rect.top + rect.height / 2;
       }),
@@ -109,13 +168,12 @@ const SubscriptionPoolPanel: Component<Props> = (props) => {
       <div class="pool-page__groups">
         <Show when={pools()?.failed}>
           <p class="routing-card__desc" role="status">
-            Pool settings could not be loaded, so every pool shows as Off. Reload to try again.
+            Pools could not be loaded. Reload to try again.
           </p>
         </Show>
         <For each={groups()}>
           {(group) => {
-            const labels = () => group.connections.map((connection) => connection.label);
-            const draggingHere = () => drag()?.provider === group.provider;
+            const connected = () => new Set(group.connections.map((c) => c.label.toLowerCase()));
             return (
               <section class="routing-card" style="margin-bottom: 16px;">
                 <div class="routing-card__header">
@@ -125,128 +183,297 @@ const SubscriptionPoolPanel: Component<Props> = (props) => {
                     </span>
                     <span class="routing-card__tier">{nameFor(group.provider)}</span>
                   </div>
-                  <div role="group" aria-label={`${nameFor(group.provider)} pool mode`}>
-                    <For each={SUBSCRIPTION_POOL_MODES}>
-                      {(option) => (
-                        <button
-                          type="button"
-                          class="btn btn--sm"
-                          classList={{
-                            'btn--primary': modeFor(group.provider) === option.mode,
-                            'btn--outline': modeFor(group.provider) !== option.mode,
-                          }}
-                          style="margin-left: 6px;"
-                          aria-pressed={modeFor(group.provider) === option.mode}
-                          title={option.detail}
-                          onClick={() => void saveMode(group.provider, option.mode)}
-                        >
-                          {option.label}
-                        </button>
-                      )}
-                    </For>
-                  </div>
+                  <button
+                    type="button"
+                    class="btn btn--outline btn--sm"
+                    disabled={draft()?.provider === group.provider}
+                    onClick={() => startDraft(group.provider, group.connections)}
+                  >
+                    New pool
+                  </button>
                 </div>
-                <p class="routing-card__desc">
-                  {
-                    SUBSCRIPTION_POOL_MODES.find(
-                      (option) => option.mode === modeFor(group.provider),
-                    )?.detail
-                  }{' '}
-                  Drag to reorder. A failure tries the next 16.
-                </p>
-                <div
-                  class="fallback-list"
-                  onDragOver={(event) => {
-                    if (!draggingHere() || busy()) return;
-                    event.preventDefault();
-                    const from = drag()?.index;
-                    if (from === undefined) return;
-                    listRef = event.currentTarget as HTMLDivElement;
-                    setDropSlot(slotFor(event.clientY, from));
-                  }}
-                  onDrop={(event) => {
-                    event.preventDefault();
-                    const from = drag()?.index;
-                    listRef = event.currentTarget as HTMLDivElement;
-                    let slot =
-                      dropSlot() ?? (from === undefined ? null : slotFor(event.clientY, from));
-                    if (slot === null && from !== undefined && from > 0) slot = from - 1;
-                    setDrag(null);
-                    setDropSlot(null);
-                    if (from === undefined || slot === null || busy()) return;
-                    const next = reorderAtSlot(labels(), from, slot);
-                    if (!next) return;
-                    void persistOrder(group.provider, next);
-                  }}
-                  onDragEnd={() => {
-                    setDrag(null);
-                    setDropSlot(null);
-                  }}
+
+                <Show when={draft()?.provider === group.provider ? draft() : null}>
+                  {(current) => (
+                    <div
+                      class="routing-card"
+                      style="margin-bottom: 12px;"
+                      aria-label={`New ${nameFor(group.provider)} pool`}
+                    >
+                      <label class="routing-card__desc" style="display: block;">
+                        Name
+                        <input
+                          class="input"
+                          style="display: block; width: 100%; margin-top: 4px;"
+                          maxLength={80}
+                          value={current().name}
+                          placeholder="For example: team"
+                          onInput={(event) =>
+                            setDraft({ ...current(), name: event.currentTarget.value })
+                          }
+                        />
+                      </label>
+                      <div role="group" aria-label="New pool mode" style="margin: 8px 0;">
+                        <For each={SUBSCRIPTION_POOL_MODES}>
+                          {(option) => (
+                            <button
+                              type="button"
+                              class="btn btn--sm"
+                              classList={{
+                                'btn--primary': current().mode === option.mode,
+                                'btn--outline': current().mode !== option.mode,
+                              }}
+                              style="margin-right: 6px;"
+                              aria-pressed={current().mode === option.mode}
+                              onClick={() => setDraft({ ...current(), mode: option.mode })}
+                            >
+                              {option.label}
+                            </button>
+                          )}
+                        </For>
+                      </div>
+                      <p class="routing-card__desc">{modeDetail(current().mode)}</p>
+                      <fieldset style="border: none; padding: 0; margin: 0 0 8px;">
+                        <legend class="routing-card__desc">
+                          Accounts, tried in the order ticked
+                        </legend>
+                        <For each={group.connections}>
+                          {(connection) => (
+                            <label style="display: block;">
+                              <input
+                                type="checkbox"
+                                checked={current().members.includes(connection.label)}
+                                onChange={() => toggleDraftMember(connection.label)}
+                              />{' '}
+                              {connection.label}
+                            </label>
+                          )}
+                        </For>
+                      </fieldset>
+                      <button
+                        type="button"
+                        class="btn btn--primary btn--sm"
+                        disabled={
+                          !!busy() || current().name.trim() === '' || current().members.length === 0
+                        }
+                        onClick={() => void saveDraft()}
+                      >
+                        Create pool
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn--outline btn--sm"
+                        style="margin-left: 6px;"
+                        onClick={() => setDraft(null)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
+                </Show>
+
+                <Show
+                  when={poolsFor(group.provider).length > 0}
+                  fallback={
+                    <Show when={draft()?.provider !== group.provider}>
+                      <p class="routing-card__desc">
+                        No pools yet. Create one to group these accounts as one backup chain.
+                      </p>
+                    </Show>
+                  }
                 >
-                  <div class="fallback-list__items">
-                    <For each={group.connections}>
-                      {(connection, index) => (
-                        <>
-                          <div
-                            class="fallback-list__drop-indicator"
-                            classList={{
-                              'fallback-list__drop-indicator--active':
-                                draggingHere() && dropSlot() === index(),
-                            }}
-                          />
-                          <div
-                            class="fallback-list__card"
-                            classList={{
-                              'fallback-list__card--dragging':
-                                draggingHere() && drag()?.index === index(),
-                              'fallback-list__card--swapping': busy() === group.provider,
-                              'fallback-list__card--skipped': modeFor(group.provider) === 'off',
-                            }}
-                            draggable={!busy()}
-                            on:dragstart={(event) => {
-                              setDrag({ provider: group.provider, index: index() });
-                              event.dataTransfer?.setData('text/plain', String(index()));
-                            }}
-                          >
-                            <Grip />
-                            <span class="fallback-list__rank">{index() + 1}</span>
-                            <span class="fallback-list__model">{connection.label}</span>
-                            <span class="routing-card__sub">
-                              {index() === 0 ? 'Primary' : 'Backup'}
-                            </span>
-                            <Show when={index() > 0}>
+                  <For each={poolsFor(group.provider)}>
+                    {(pool) => {
+                      const available = () =>
+                        group.connections.filter(
+                          (connection) =>
+                            !pool.members.some(
+                              (member) => member.toLowerCase() === connection.label.toLowerCase(),
+                            ),
+                        );
+                      const draggingHere = () => drag()?.poolId === pool.id;
+                      return (
+                        <div
+                          class="routing-card"
+                          style="margin-bottom: 12px;"
+                          aria-label={`${pool.name} pool`}
+                        >
+                          <div class="routing-card__header">
+                            <input
+                              class="input"
+                              aria-label={`Rename ${pool.name}`}
+                              maxLength={80}
+                              value={pool.name}
+                              disabled={busy() === pool.id}
+                              onChange={(event) => {
+                                const name = event.currentTarget.value.trim();
+                                if (name && name !== pool.name) void update(pool, { name });
+                                else event.currentTarget.value = pool.name;
+                              }}
+                            />
+                            <div role="group" aria-label={`${pool.name} mode`}>
+                              <For each={SUBSCRIPTION_POOL_MODES}>
+                                {(option) => (
+                                  <button
+                                    type="button"
+                                    class="btn btn--sm"
+                                    classList={{
+                                      'btn--primary': pool.mode === option.mode,
+                                      'btn--outline': pool.mode !== option.mode,
+                                    }}
+                                    style="margin-left: 6px;"
+                                    aria-pressed={pool.mode === option.mode}
+                                    disabled={busy() === pool.id}
+                                    onClick={() =>
+                                      pool.mode !== option.mode &&
+                                      void update(pool, { mode: option.mode })
+                                    }
+                                  >
+                                    {option.label}
+                                  </button>
+                                )}
+                              </For>
                               <button
                                 type="button"
-                                class="fallback-list__remove"
-                                aria-label={`Move ${connection.label} earlier`}
-                                disabled={!!busy()}
-                                onClick={() => {
-                                  const current = labels();
-                                  const from = current.findIndex(
-                                    (label) =>
-                                      label.toLowerCase() === connection.label.toLowerCase(),
-                                  );
-                                  const next = reorderAtSlot(current, from, Math.max(0, from - 1));
-                                  if (!next) return;
-                                  void persistOrder(group.provider, next);
-                                }}
+                                class="btn btn--outline btn--sm"
+                                style="margin-left: 6px;"
+                                disabled={busy() === pool.id}
+                                onClick={() => void removePool(pool)}
                               >
-                                Up
+                                {confirmDelete() === pool.id ? 'Confirm delete' : 'Delete'}
                               </button>
-                            </Show>
+                            </div>
                           </div>
-                        </>
-                      )}
-                    </For>
-                    <div
-                      class="fallback-list__drop-indicator"
-                      classList={{
-                        'fallback-list__drop-indicator--active':
-                          draggingHere() && dropSlot() === group.connections.length,
-                      }}
-                    />
-                  </div>
-                </div>
+                          <p class="routing-card__desc">
+                            {modeDetail(pool.mode)} Drag to reorder. A failure tries at most the
+                            next 16.
+                          </p>
+                          <div
+                            class="fallback-list"
+                            onDragOver={(event) => {
+                              const current = drag();
+                              if (!current || current.poolId !== pool.id || busy()) return;
+                              event.preventDefault();
+                              setDropSlot(slotFromEvent(event, current.index));
+                            }}
+                            onDrop={(event) => {
+                              event.preventDefault();
+                              const current = drag();
+                              const slot =
+                                dropSlot() ??
+                                (current?.poolId === pool.id
+                                  ? slotFromEvent(event, current.index)
+                                  : null);
+                              setDrag(null);
+                              setDropSlot(null);
+                              if (current?.poolId === pool.id) reorder(pool, current.index, slot);
+                            }}
+                            onDragEnd={() => {
+                              setDrag(null);
+                              setDropSlot(null);
+                            }}
+                          >
+                            <div class="fallback-list__items">
+                              <For each={pool.members}>
+                                {(label, index) => (
+                                  <>
+                                    <div
+                                      class="fallback-list__drop-indicator"
+                                      classList={{
+                                        'fallback-list__drop-indicator--active':
+                                          draggingHere() && dropSlot() === index(),
+                                      }}
+                                    />
+                                    <div
+                                      class="fallback-list__card"
+                                      classList={{
+                                        'fallback-list__card--dragging':
+                                          draggingHere() && drag()?.index === index(),
+                                        'fallback-list__card--swapping': busy() === pool.id,
+                                        'fallback-list__card--skipped': !connected().has(
+                                          label.toLowerCase(),
+                                        ),
+                                      }}
+                                      draggable={!busy()}
+                                      on:dragstart={(event) => {
+                                        setDrag({ poolId: pool.id, index: index() });
+                                        event.dataTransfer?.setData('text/plain', label);
+                                      }}
+                                    >
+                                      <Grip />
+                                      <span class="fallback-list__rank">{index() + 1}</span>
+                                      <span class="fallback-list__model">{label}</span>
+                                      <span class="routing-card__sub">
+                                        {!connected().has(label.toLowerCase())
+                                          ? 'Disconnected'
+                                          : index() === 0
+                                            ? 'Primary'
+                                            : 'Backup'}
+                                      </span>
+                                      <Show when={index() > 0}>
+                                        <button
+                                          type="button"
+                                          class="fallback-list__remove"
+                                          aria-label={`Move ${label} earlier in ${pool.name}`}
+                                          disabled={!!busy()}
+                                          onClick={() => reorder(pool, index(), index() - 1)}
+                                        >
+                                          Up
+                                        </button>
+                                      </Show>
+                                      <Show when={pool.members.length > 1}>
+                                        <button
+                                          type="button"
+                                          class="fallback-list__remove"
+                                          aria-label={`Remove ${label} from ${pool.name}`}
+                                          disabled={!!busy()}
+                                          onClick={() =>
+                                            void update(pool, {
+                                              members: pool.members.filter((m) => m !== label),
+                                            })
+                                          }
+                                        >
+                                          ×
+                                        </button>
+                                      </Show>
+                                    </div>
+                                  </>
+                                )}
+                              </For>
+                              <div
+                                class="fallback-list__drop-indicator"
+                                classList={{
+                                  'fallback-list__drop-indicator--active':
+                                    draggingHere() && dropSlot() === pool.members.length,
+                                }}
+                              />
+                            </div>
+                          </div>
+                          <Show when={available().length > 0}>
+                            <select
+                              class="input"
+                              aria-label={`Add an account to ${pool.name}`}
+                              disabled={busy() === pool.id}
+                              value=""
+                              onChange={(event) => {
+                                const label = event.currentTarget.value;
+                                event.currentTarget.value = '';
+                                if (label) void update(pool, { members: [...pool.members, label] });
+                              }}
+                            >
+                              <option value="">Add an account…</option>
+                              <For each={available()}>
+                                {(connection) => (
+                                  <option value={connection.label}>{connection.label}</option>
+                                )}
+                              </For>
+                            </select>
+                          </Show>
+                        </div>
+                      );
+                    }}
+                  </For>
+                </Show>
               </section>
             );
           }}

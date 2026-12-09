@@ -112,6 +112,7 @@ export function routeMatches(a: ModelRoute, b: ModelRoute): boolean {
   if (a.provider.toLowerCase() !== b.provider.toLowerCase()) return false;
   if (a.authType !== b.authType) return false;
   if (a.model !== b.model) return false;
+  if ((a.pool ?? null) !== (b.pool ?? null)) return false;
   return normalizeKeyLabel(a.keyLabel) === normalizeKeyLabel(b.keyLabel);
 }
 

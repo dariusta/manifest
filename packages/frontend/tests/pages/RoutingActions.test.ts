@@ -241,6 +241,34 @@ describe("createRoutingActions", () => {
   });
 
   describe("handleAddFallback", () => {
+    it("saves a pool fallback with the pool id instead of an account pin", async () => {
+      mockSetFallbacks.mockResolvedValue([]);
+      const { actions } = setupActions();
+      await actions.handleAddFallback(
+        "simple",
+        "claude-sonnet-4",
+        "anthropic",
+        "subscription",
+        "victor",
+        "pool-1",
+      );
+      expect(mockSetFallbacks).toHaveBeenCalledWith(
+        "demo",
+        "simple",
+        ["fb-1", "fb-2", "claude-sonnet-4"],
+        [
+          { provider: "openai", authType: "api_key", model: "fb-1" },
+          { provider: "anthropic", authType: "api_key", model: "fb-2" },
+          {
+            provider: "anthropic",
+            authType: "subscription",
+            model: "claude-sonnet-4",
+            pool: "pool-1",
+          },
+        ],
+      );
+    });
+
     it("ignores duplicate fallback adds for the same model", async () => {
       const { actions } = setupActions();
       await actions.handleAddFallback("simple", "fb-1", "openai", "api_key");

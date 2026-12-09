@@ -3686,70 +3686,68 @@ describe('ProxyService — orchestration', () => {
   });
 
   describe('subscription pools', () => {
-    const poolsFor = (overrides: { cycledLabel?: jest.Mock; withBackups?: jest.Mock }) => {
-      const pools = {
-        cycledLabel: overrides.cycledLabel ?? jest.fn().mockResolvedValue(undefined),
-        withBackups:
-          overrides.withBackups ??
-          jest.fn(async (input: { existing: ModelRoute[] }) => input.existing),
+    const member = (keyLabel: string): ModelRoute => ({
+      ...route('anthropic', 'subscription', 'claude-sonnet-4'),
+      keyLabel,
+    });
+    const poolRoute = (id = 'pool-1'): ModelRoute => ({
+      ...route('anthropic', 'subscription', 'claude-sonnet-4'),
+      pool: id,
+    });
+    const withPools = (expandRoute: jest.Mock) => {
+      (svc as unknown as { subscriptionPools: { expandRoute: jest.Mock } }).subscriptionPools = {
+        expandRoute,
       };
-      (svc as unknown as { subscriptionPools: typeof pools }).subscriptionPools = pools;
-      return pools;
     };
 
     afterEach(() => {
       (svc as unknown as { subscriptionPools: null }).subscriptionPools = null;
     });
 
-    const subscriptionResolve = (fallbacks: ModelRoute[] | null = null) => {
+    const resolveWith = (primary: ModelRoute, fallbacks: ModelRoute[] | null = null) => {
       resolveService.resolve.mockResolvedValue({
         tier: 'standard',
-        route: route('anthropic', 'subscription', 'claude-sonnet-4'),
+        route: primary,
         fallback_routes: fallbacks,
         confidence: 0.9,
         score: 5,
         reason: 'scored',
       });
     };
-
-    it('tries pool siblings when a cooling primary has no configured fallback', async () => {
-      const sibling = {
-        ...route('anthropic', 'subscription', 'claude-sonnet-4'),
-        keyLabel: 'ada',
-      };
-      poolsFor({
-        withBackups: jest.fn(async (input: { existing: ModelRoute[] }) => [
-          sibling,
-          ...input.existing,
-        ]),
-      });
-      subscriptionResolve();
-      fallbackService.skipCoolingDownRoute.mockReturnValue({
-        response: new Response(JSON.stringify({ error: { message: 'cooling down' } }), {
-          status: 429,
-        }),
+    const failingPrimary = () => {
+      fallbackService.tryForwardToProvider.mockResolvedValue({
+        response: okResponse(500),
         isGoogle: false,
         isAnthropic: true,
         isChatGpt: false,
-        providerCallStarted: false,
       });
       fallbackService.tryFallbacks.mockResolvedValue({ success: null, failures: [] });
+    };
+    const fallbackLabels = () =>
+      (fallbackService.tryFallbacks.mock.calls[0][14] as ModelRoute[]).map(
+        (r) => r.keyLabel ?? r.provider,
+      );
 
-      await svc.proxyRequest(baseOpts());
-
-      expect(providerKeyService.selectProviderKey).not.toHaveBeenCalled();
-      expect(fallbackService.tryFallbacks).toHaveBeenCalled();
-    });
-
-    it('pins the cycled connection as the primary', async () => {
-      poolsFor({ cycledLabel: jest.fn().mockResolvedValue('victor') });
-      subscriptionResolve();
+    it('leaves routes without a pool untouched', async () => {
+      const expandRoute = jest.fn();
+      withPools(expandRoute);
+      resolveWith(route('anthropic', 'subscription', 'claude-sonnet-4'));
       fallbackService.tryForwardToProvider.mockResolvedValue({
         response: okResponse(200),
         isGoogle: false,
         isAnthropic: true,
         isChatGpt: false,
       });
+
+      await svc.proxyRequest(baseOpts());
+
+      expect(expandRoute).not.toHaveBeenCalled();
+    });
+
+    it('serves a pool primary from its first member and tries the rest before fallbacks', async () => {
+      withPools(jest.fn().mockResolvedValue([member('ada'), member('victor')]));
+      resolveWith(poolRoute(), [route('openai', 'api_key', 'gpt-5.5')]);
+      failingPrimary();
 
       await svc.proxyRequest(baseOpts());
 
@@ -3757,20 +3755,32 @@ describe('ProxyService — orchestration', () => {
         'tenant-1',
         'anthropic',
         'subscription',
-        'victor',
+        'ada',
         'agent-1',
       );
+      expect(fallbackLabels()).toEqual(['victor', 'openai']);
     });
 
-    it('keeps the priority-0 connection when cycle lookup throws', async () => {
-      poolsFor({ cycledLabel: jest.fn().mockRejectedValue(new Error('db down')) });
-      subscriptionResolve();
-      fallbackService.tryForwardToProvider.mockResolvedValue({
-        response: okResponse(200),
-        isGoogle: false,
-        isAnthropic: true,
-        isChatGpt: false,
-      });
+    it('expands a pool fallback in place and drops repeats of the primary', async () => {
+      withPools(jest.fn().mockResolvedValue([member('victor'), member('ada')]));
+      resolveWith({ ...member('victor') }, [poolRoute(), route('openai', 'api_key', 'gpt-5.5')]);
+      failingPrimary();
+
+      await svc.proxyRequest(baseOpts());
+
+      expect(fallbackLabels()).toEqual(['ada', 'openai']);
+    });
+
+    it('falls back to the plain route when a pool is empty, unreadable, or not wired', async () => {
+      withPools(
+        jest
+          .fn()
+          .mockResolvedValueOnce([])
+          .mockRejectedValueOnce(new Error('db down'))
+          .mockRejectedValueOnce('nope'),
+      );
+      resolveWith(poolRoute('a'), [poolRoute('b'), poolRoute('c')]);
+      failingPrimary();
 
       await svc.proxyRequest(baseOpts());
 
@@ -3781,69 +3791,35 @@ describe('ProxyService — orchestration', () => {
         undefined,
         'agent-1',
       );
+      expect(fallbackService.tryFallbacks).not.toHaveBeenCalled();
+
+      (svc as unknown as { subscriptionPools: null }).subscriptionPools = null;
+      resolveWith(poolRoute(), null);
+      await svc.proxyRequest(baseOpts());
+      expect(providerKeyService.selectProviderKey).toHaveBeenLastCalledWith(
+        'tenant-1',
+        'anthropic',
+        'subscription',
+        undefined,
+        'agent-1',
+      );
     });
 
-    it('prepends sibling subscriptions ahead of configured fallbacks', async () => {
-      const sibling = {
-        ...route('anthropic', 'subscription', 'claude-sonnet-4'),
-        keyLabel: 'ada',
-      };
-      poolsFor({
-        withBackups: jest.fn(async (input: { existing: ModelRoute[] }) => [
-          sibling,
-          ...input.existing,
-        ]),
+    it('expands a pool listed only as a fallback when there is no primary route', async () => {
+      const expandRoute = jest.fn().mockResolvedValue([member('ada')]);
+      withPools(expandRoute);
+      resolveService.resolve.mockResolvedValue({
+        tier: 'standard',
+        route: null,
+        fallback_routes: [poolRoute()],
+        confidence: 0,
+        score: 0,
+        reason: 'default',
       });
-      subscriptionResolve([route('openai', 'api_key', 'gpt-5.5')]);
-      fallbackService.tryForwardToProvider.mockResolvedValue({
-        response: okResponse(500),
-        isGoogle: false,
-        isAnthropic: true,
-        isChatGpt: false,
-      });
-      fallbackService.tryFallbacks.mockResolvedValue({ success: null, failures: [] });
 
       await svc.proxyRequest(baseOpts());
 
-      const routes = fallbackService.tryFallbacks.mock.calls[0][14] as ModelRoute[];
-      expect(routes.map((item) => item.keyLabel ?? item.provider)).toEqual(['ada', 'openai']);
-    });
-
-    it('keeps the configured chain when a pool lookup fails without an Error', async () => {
-      poolsFor({
-        cycledLabel: jest.fn().mockRejectedValue('nope'),
-        withBackups: jest.fn().mockRejectedValue(new Error('db down')),
-      });
-      subscriptionResolve([route('openai', 'api_key', 'gpt-5.5')]);
-      fallbackService.tryForwardToProvider.mockResolvedValue({
-        response: okResponse(500),
-        isGoogle: false,
-        isAnthropic: true,
-        isChatGpt: false,
-      });
-      fallbackService.tryFallbacks.mockResolvedValue({ success: null, failures: [] });
-
-      await svc.proxyRequest(baseOpts());
-
-      const routes = fallbackService.tryFallbacks.mock.calls[0][14] as ModelRoute[];
-      expect(routes).toEqual([route('openai', 'api_key', 'gpt-5.5')]);
-    });
-
-    it('keeps the configured chain when backup lookup fails with a non-Error', async () => {
-      poolsFor({ withBackups: jest.fn().mockRejectedValue('nope') });
-      subscriptionResolve([route('openai', 'api_key', 'gpt-5.5')]);
-      fallbackService.tryForwardToProvider.mockResolvedValue({
-        response: okResponse(500),
-        isGoogle: false,
-        isAnthropic: true,
-        isChatGpt: false,
-      });
-      fallbackService.tryFallbacks.mockResolvedValue({ success: null, failures: [] });
-
-      await svc.proxyRequest(baseOpts());
-
-      const routes = fallbackService.tryFallbacks.mock.calls[0][14] as ModelRoute[];
-      expect(routes).toEqual([route('openai', 'api_key', 'gpt-5.5')]);
+      expect(expandRoute).toHaveBeenCalledTimes(1);
     });
   });
 });

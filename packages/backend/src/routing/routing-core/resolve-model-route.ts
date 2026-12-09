@@ -8,6 +8,8 @@ export interface ModelRouteScope {
   provider?: string;
   authType?: AuthType;
   keyLabel?: string | null;
+  /** Named subscription pool id; when set it replaces any key pin. */
+  pool?: string | null;
 }
 
 export type UnresolvedReason = 'not_found' | 'wrong_provider' | 'wrong_auth_type' | 'ambiguous';
@@ -66,6 +68,7 @@ export function resolveModelRoute(
     authType: match.authType!,
     model: match.id,
   };
+  if (scope.pool) return { ok: true, route: { ...route, pool: scope.pool } };
   return { ok: true, route: scope.keyLabel ? { ...route, keyLabel: scope.keyLabel } : route };
 }
 
@@ -125,6 +128,7 @@ function resolveGivenRoutes(
       provider: route.provider,
       authType: route.authType,
       keyLabel: route.keyLabel,
+      pool: route.pool,
     });
     if (!resolution.ok) return null;
     resolved.push(resolution.route);

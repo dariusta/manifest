@@ -1,4 +1,4 @@
-export type SubscriptionPoolMode = 'off' | 'failover' | 'cycle';
+export type SubscriptionPoolMode = 'failover' | 'cycle';
 
 export const SUBSCRIPTION_POOL_MODES: ReadonlyArray<{
   mode: SubscriptionPoolMode;
@@ -6,20 +6,15 @@ export const SUBSCRIPTION_POOL_MODES: ReadonlyArray<{
   detail: string;
 }> = [
   {
-    mode: 'off',
-    label: 'Off',
-    detail: 'New requests use the first connection. Others are used only when a route names them.',
-  },
-  {
     mode: 'failover',
     label: 'Backups',
     detail:
-      'The first connection serves requests. If it fails, the next ones are tried in this order.',
+      'The first account serves requests. If it fails, the next ones are tried in this order.',
   },
   {
     mode: 'cycle',
     label: 'Cycle',
-    detail: 'Each new request starts on the next connection, then falls back through the rest.',
+    detail: 'Each new request starts on the next account, then falls back through the rest.',
   },
 ];
 
@@ -31,7 +26,10 @@ export interface PoolConnection {
   auth_type: string;
 }
 
-/** Active connections for one provider, priority order. One entry is not a pool. */
+/**
+ * Active subscription connections grouped by provider, priority order. Any
+ * provider with at least one connection can hold pools.
+ */
 export function poolGroups(
   connections: PoolConnection[],
 ): Array<{ provider: string; connections: PoolConnection[] }> {
@@ -45,17 +43,12 @@ export function poolGroups(
   }
   return [...byProvider.entries()]
     .map(([, group]) => ({
-      provider: group[0]?.provider ?? '',
+      provider: group[0]!.provider,
       connections: group.slice().sort((a, b) => a.priority - b.priority),
     }))
-    .filter((group) => group.connections.length >= 2)
     .sort((a, b) => a.provider.localeCompare(b.provider));
 }
 
-/**
- * Drop-slot reorder used by the pool chain, matching the routing fallback list.
- * `toSlot` is the gap before that card, or `labels.length` to drop after the last.
- */
 /** Gap index for a pointer Y, using each card's vertical midpoint. */
 export function dropSlotFor(clientY: number, from: number, mids: number[]): number | null {
   if (mids.length === 0) return null;
@@ -70,6 +63,10 @@ export function dropSlotFor(clientY: number, from: number, mids: number[]): numb
   return slot;
 }
 
+/**
+ * Drop-slot reorder used by the pool chain, matching the routing fallback list.
+ * `toSlot` is the gap before that card, or `labels.length` to drop after the last.
+ */
 export function reorderAtSlot(
   labels: string[],
   fromIndex: number,
@@ -82,17 +79,6 @@ export function reorderAtSlot(
   if (insertAt === fromIndex) return null;
   const next = labels.slice();
   const [moved] = next.splice(fromIndex, 1);
-  if (!moved) return null;
-  next.splice(insertAt, 0, moved);
+  next.splice(insertAt, 0, moved!);
   return next;
-}
-
-export function moveLabel(labels: string[], label: string, direction: -1 | 1): string[] | null {
-  const index = labels.findIndex((item) => item.toLowerCase() === label.toLowerCase());
-  const next = index + direction;
-  if (index < 0 || next < 0 || next >= labels.length) return null;
-  const copy = labels.slice();
-  const [moved] = copy.splice(index, 1);
-  copy.splice(next, 0, moved!);
-  return copy;
 }

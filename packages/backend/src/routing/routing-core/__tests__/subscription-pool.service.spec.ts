@@ -1,32 +1,47 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import type { ModelRoute } from 'manifest-shared';
 import type { Repository } from 'typeorm';
 import type { SubscriptionPool } from '../../../entities/subscription-pool.entity';
 import type { ProviderCredentialHealthService } from '../provider-credential-health.service';
 import type { ProviderKeyService } from '../provider-key.service';
 import { SubscriptionPoolService, canonicalProvider } from '../subscription-pool.service';
 
+const pool = (overrides: Partial<SubscriptionPool> = {}): SubscriptionPool => ({
+  id: 'pool-1',
+  tenant_id: 't',
+  provider: 'anthropic',
+  name: 'team',
+  mode: 'failover',
+  members: ['victor', 'ada'],
+  updated_at: '',
+  ...overrides,
+});
+
+const key = (label: string, apiKey: string | null = 'k') => ({
+  id: label,
+  label,
+  apiKey,
+  priority: 0,
+  region: null,
+});
+
 function service(opts?: {
-  row?: SubscriptionPool | null;
   rows?: SubscriptionPool[];
-  keys?: Array<{ label: string; apiKey: string | null; priority: number }>;
+  one?: SubscriptionPool | null;
+  keys?: ReturnType<typeof key>[];
   exhausted?: Set<string>;
 }) {
-  const stored = opts?.row ?? null;
   const pools = {
     find: jest.fn().mockResolvedValue(opts?.rows ?? []),
-    findOne: jest.fn().mockResolvedValue(stored),
+    findOne: jest.fn().mockResolvedValue(opts?.one ?? null),
     save: jest.fn(async (row: SubscriptionPool) => row),
     create: jest.fn((row: SubscriptionPool) => row),
+    remove: jest.fn(async (row: SubscriptionPool) => row),
   };
   const providerKeys = {
-    getProviderKeys: jest.fn().mockResolvedValue(
-      opts?.keys ?? [
-        { id: '1', label: 'victor', apiKey: 'k1', priority: 0, region: null },
-        { id: '2', label: 'ada', apiKey: 'k2', priority: 1, region: null },
-        { id: '3', label: '   ', apiKey: 'k3', priority: 2, region: null },
-        { id: '4', label: 'blank-key', apiKey: null, priority: 3, region: null },
-      ],
-    ),
+    getProviderKeys: jest
+      .fn()
+      .mockResolvedValue(opts?.keys ?? [key('victor'), key('ada'), key('lin'), key('gone', null)]),
   };
   const credentialHealth = {
     isExhausted: jest.fn((scope: { label: string }) => opts?.exhausted?.has(scope.label) ?? false),
@@ -36,8 +51,16 @@ function service(opts?: {
     providerKeys as unknown as ProviderKeyService,
     credentialHealth as unknown as ProviderCredentialHealthService,
   );
-  return { svc, pools, providerKeys, credentialHealth };
+  return { svc, pools, providerKeys };
 }
+
+const route = (overrides: Partial<ModelRoute> = {}): ModelRoute => ({
+  provider: 'anthropic',
+  authType: 'subscription',
+  model: 'claude-sonnet-4',
+  pool: 'pool-1',
+  ...overrides,
+});
 
 describe('canonicalProvider', () => {
   it('trims and lowercases a provider id', () => {
@@ -51,153 +74,108 @@ describe('canonicalProvider', () => {
 });
 
 describe('SubscriptionPoolService', () => {
-  it('lists saved policies in provider order', async () => {
+  it('lists pools by provider then name and tolerates a non-array member column', async () => {
     const { svc } = service({
       rows: [
-        { id: '2', tenant_id: 't', provider: 'openai', mode: 'cycle', updated_at: '' },
-        { id: '1', tenant_id: 't', provider: 'anthropic', mode: 'failover', updated_at: '' },
+        pool({ id: '3', provider: 'openai', name: 'b' }),
+        pool({ id: '2', name: 'zeta' }),
+        pool({ id: '1', name: 'alpha', members: null as unknown as string[] }),
       ],
     });
-    await expect(svc.list('t')).resolves.toEqual([
-      { provider: 'anthropic', mode: 'failover' },
-      { provider: 'openai', mode: 'cycle' },
+    const pools = await svc.list('t');
+    expect(pools.map((p) => `${p.provider}/${p.name}`)).toEqual([
+      'anthropic/alpha',
+      'anthropic/zeta',
+      'openai/b',
     ]);
+    expect(pools[0].members).toEqual([]);
   });
 
-  it('treats a missing row as off and reads a saved mode', async () => {
-    const missing = service();
-    await expect(missing.svc.getMode('t', 'Anthropic')).resolves.toBe('off');
-    expect(missing.pools.findOne).toHaveBeenCalledWith({
-      where: { tenant_id: 't', provider: 'anthropic' },
+  it('creates several pools for one provider, matching member labels to connections', async () => {
+    const { svc, pools } = service({ rows: [pool({ name: 'team' })] });
+    const created = await svc.create('t', {
+      provider: ' Anthropic ',
+      name: ' night shift ',
+      mode: 'cycle',
+      members: ['ADA', 'victor', 'ada'],
     });
-
-    const saved = service({
-      row: { id: '1', tenant_id: 't', provider: 'anthropic', mode: 'failover', updated_at: '' },
+    expect(created).toMatchObject({
+      provider: 'anthropic',
+      name: 'night shift',
+      mode: 'cycle',
+      members: ['ada', 'victor'],
     });
-    await expect(saved.svc.getMode('t', 'anthropic')).resolves.toBe('failover');
+    expect(pools.create).toHaveBeenCalledWith(expect.objectContaining({ tenant_id: 't' }));
   });
 
-  it('creates a row, then updates it in place', async () => {
-    const created = service();
-    const first = await created.svc.setMode('t', ' Anthropic ', 'cycle');
-    expect(first).toEqual({ provider: 'anthropic', mode: 'cycle' });
-    expect(created.pools.create).toHaveBeenCalledWith(
-      expect.objectContaining({ tenant_id: 't', provider: 'anthropic', mode: 'cycle' }),
+  it('rejects a duplicate name, a blank or long name, and unknown or empty members', async () => {
+    const { svc } = service({ rows: [pool({ name: 'Team' })] });
+    const base = { provider: 'anthropic', mode: 'failover' as const, members: ['victor'] };
+    await expect(svc.create('t', { ...base, name: 'team' })).rejects.toBeInstanceOf(
+      ConflictException,
     );
-
-    const existing = {
-      id: '1',
-      tenant_id: 't',
-      provider: 'anthropic',
-      mode: 'cycle' as const,
-      updated_at: '2026-01-01T00:00:00.000Z',
-    };
-    const updating = service({ row: existing });
-    await expect(updating.svc.setMode('t', 'anthropic', 'off')).resolves.toEqual({
-      provider: 'anthropic',
-      mode: 'off',
-    });
-    expect(existing.mode).toBe('off');
-    expect(updating.pools.save).toHaveBeenCalledWith(existing);
+    await expect(svc.create('t', { ...base, name: '  ' })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    await expect(svc.create('t', { ...base, name: 'x'.repeat(81) })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    await expect(svc.create('t', { ...base, name: 'new', members: ['nobody'] })).rejects.toThrow(
+      '"nobody" is not a anthropic subscription connection',
+    );
+    await expect(svc.create('t', { ...base, name: 'new', members: [] })).rejects.toThrow(
+      'at least one connection',
+    );
+    await expect(
+      svc.create('t', {
+        ...base,
+        name: 'new',
+        members: Array.from({ length: 51 }, (_, i) => `a${i}`),
+      }),
+    ).rejects.toThrow('at most 50');
   });
 
-  it('does not cycle a pinned route, an api-key hop, or a pool that is not in cycle mode', async () => {
+  it('updates name, mode and members, and only checks the name when it changes', async () => {
+    const row = pool();
+    const { svc, pools } = service({ one: row, rows: [pool({ id: 'other', name: 'busy' })] });
+    await svc.update('t', 'pool-1', { name: 'TEAM' });
+    expect(pools.find).not.toHaveBeenCalled();
+    const updated = await svc.update('t', 'pool-1', {
+      name: 'renamed',
+      mode: 'cycle',
+      members: ['lin'],
+    });
+    expect(updated).toMatchObject({ name: 'renamed', mode: 'cycle', members: ['lin'] });
+    await expect(svc.update('t', 'pool-1', { name: 'busy' })).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+    await svc.update('t', 'pool-1', {});
+    expect(pools.save).toHaveBeenCalled();
+  });
+
+  it('removes a pool and refuses one that is missing', async () => {
+    const { svc, pools } = service({ one: pool() });
+    await svc.remove('t', 'pool-1');
+    expect(pools.remove).toHaveBeenCalled();
+    const missing = service();
+    await expect(missing.svc.remove('t', 'nope')).rejects.toBeInstanceOf(NotFoundException);
+    await expect(missing.svc.update('t', 'nope', {})).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('expands a pool route into member hops in failover order, live members first', async () => {
     const { svc, providerKeys } = service({
-      row: { id: '1', tenant_id: 't', provider: 'anthropic', mode: 'cycle', updated_at: '' },
-    });
-    await expect(
-      svc.cycledLabel({
-        tenantId: 't',
-        provider: 'anthropic',
-        authType: 'subscription',
-        pinnedLabel: 'victor',
-      }),
-    ).resolves.toBeUndefined();
-    await expect(
-      svc.cycledLabel({ tenantId: 't', provider: 'anthropic', authType: 'api_key' }),
-    ).resolves.toBeUndefined();
-
-    const failover = service({
-      row: { id: '1', tenant_id: 't', provider: 'anthropic', mode: 'failover', updated_at: '' },
-    });
-    await expect(
-      failover.svc.cycledLabel({
-        tenantId: 't',
-        provider: 'anthropic',
-        authType: 'subscription',
-      }),
-    ).resolves.toBeUndefined();
-    expect(providerKeys.getProviderKeys).not.toHaveBeenCalled();
-  });
-
-  it('rotates the primary across live connections and skips a pool with no usable key', async () => {
-    const { svc } = service({
-      row: { id: '1', tenant_id: 't', provider: 'anthropic', mode: 'cycle', updated_at: '' },
+      one: pool({ members: ['Victor', 'ada', 'gone', 'missing'] }),
       exhausted: new Set(['victor']),
     });
-    await expect(
-      svc.cycledLabel({
-        tenantId: 't',
-        provider: 'anthropic',
-        authType: 'subscription',
-        agentId: 'a',
-      }),
-    ).resolves.toBe('ada');
-    await expect(
-      svc.cycledLabel({
-        tenantId: 't',
-        provider: 'anthropic',
-        authType: 'subscription',
-        agentId: 'a',
-      }),
-    ).resolves.toBe('ada');
-
-    const empty = service({
-      row: { id: '1', tenant_id: 't', provider: 'anthropic', mode: 'cycle', updated_at: '' },
-      keys: [{ label: '   ', apiKey: 'x', priority: 0 }],
-    });
-    await expect(
-      empty.svc.cycledLabel({ tenantId: 't', provider: 'anthropic', authType: 'subscription' }),
-    ).resolves.toBeUndefined();
-  });
-
-  it('prepends sibling subscriptions only when the pool is on', async () => {
-    const existing = [{ provider: 'openai', authType: 'api_key' as const, model: 'gpt-5.5' }];
-    const off = service();
-    await expect(
-      off.svc.withBackups({
-        tenantId: 't',
-        provider: 'anthropic',
-        authType: 'api_key',
-        model: 'claude-sonnet-4',
-        existing,
-      }),
-    ).resolves.toBe(existing);
-    await expect(
-      off.svc.withBackups({
-        tenantId: 't',
-        provider: 'anthropic',
-        authType: 'subscription',
-        model: 'claude-sonnet-4',
-        existing,
-      }),
-    ).resolves.toBe(existing);
-
-    const on = service({
-      row: { id: '1', tenant_id: 't', provider: 'anthropic', mode: 'failover', updated_at: '' },
-      exhausted: new Set(['ada']),
-    });
-    const routes = await on.svc.withBackups({
-      tenantId: 't',
-      agentId: 'a',
+    const routes = await svc.expandRoute({ tenantId: 't', agentId: 'a', route: route() });
+    expect(routes.map((r) => r.keyLabel)).toEqual(['ada', 'victor']);
+    expect(routes[0]).toEqual({
       provider: 'anthropic',
       authType: 'subscription',
       model: 'claude-sonnet-4',
-      excludeLabel: 'victor',
-      existing,
+      keyLabel: 'ada',
     });
-    expect(routes.map((route) => route.keyLabel)).toEqual(['ada', undefined]);
-    expect(on.providerKeys.getProviderKeys).toHaveBeenCalledWith(
+    expect(providerKeys.getProviderKeys).toHaveBeenCalledWith(
       't',
       'anthropic',
       'subscription',
@@ -205,9 +183,26 @@ describe('SubscriptionPoolService', () => {
     );
   });
 
-  it('rejects an unknown mode at the HTTP boundary', () => {
-    const { svc } = service();
-    expect(svc.requireMode('cycle')).toBe('cycle');
-    expect(() => svc.requireMode('spin')).toThrow(BadRequestException);
+  it('rotates the start member per request in cycle mode', async () => {
+    const { svc } = service({ one: pool({ mode: 'cycle', members: ['victor', 'ada', 'lin'] }) });
+    const first = await svc.expandRoute({ tenantId: 't', route: route() });
+    const second = await svc.expandRoute({ tenantId: 't', route: route() });
+    expect(first.map((r) => r.keyLabel)).toEqual(['victor', 'ada', 'lin']);
+    expect(second.map((r) => r.keyLabel)).toEqual(['ada', 'lin', 'victor']);
+  });
+
+  it('returns nothing for a route it cannot expand', async () => {
+    const { svc } = service({ one: pool() });
+    expect(await svc.expandRoute({ tenantId: 't', route: route({ pool: null }) })).toEqual([]);
+    expect(await svc.expandRoute({ tenantId: 't', route: route({ authType: 'api_key' }) })).toEqual(
+      [],
+    );
+    expect(await svc.expandRoute({ tenantId: 't', route: route({ provider: 'openai' }) })).toEqual(
+      [],
+    );
+    const missing = service();
+    expect(await missing.svc.expandRoute({ tenantId: 't', route: route() })).toEqual([]);
+    const empty = service({ one: pool({ mode: 'cycle', members: ['missing'] }) });
+    expect(await empty.svc.expandRoute({ tenantId: 't', route: route() })).toEqual([]);
   });
 });

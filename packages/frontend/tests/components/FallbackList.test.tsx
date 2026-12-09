@@ -53,6 +53,11 @@ vi.mock('../../src/services/provider-utils.js', () => ({
   getModelLabel: (_providerId: string, model: string) => model,
 }));
 
+const mockListSubscriptionPools = vi.fn();
+vi.mock('../../src/services/api/subscription-pools.js', () => ({
+  listSubscriptionPools: (...args: unknown[]) => mockListSubscriptionPools(...args),
+}));
+
 import FallbackList from '../../src/components/FallbackList';
 
 const models = [
@@ -1619,5 +1624,33 @@ describe('FallbackList', () => {
       expect(chip).not.toBeNull();
       expect(chip!.disabled).toBe(true);
     });
+  });
+
+  it('labels a pool fallback with its pool name, or a generic label when pools fail', async () => {
+    mockListSubscriptionPools.mockResolvedValueOnce({
+      pools: [{ id: 'pool-1', provider: 'anthropic', name: 'team', mode: 'failover', members: [] }],
+    });
+    const poolRoute = {
+      provider: 'anthropic',
+      authType: 'subscription' as const,
+      model: 'model-b',
+      pool: 'pool-1',
+    };
+    const first = render(() => (
+      <FallbackList {...defaultProps} fallbacks={['model-b']} fallbackRoutes={[poolRoute]} />
+    ));
+    expect(await screen.findByText('Pool: team')).toBeDefined();
+    first.unmount();
+
+    mockListSubscriptionPools.mockRejectedValueOnce(new Error('down'));
+    render(() => (
+      <FallbackList {...defaultProps} fallbacks={['model-b']} fallbackRoutes={[poolRoute]} />
+    ));
+    expect(await screen.findByText('Pool: pool')).toBeDefined();
+  });
+
+  it('does not load pools when no fallback uses one', () => {
+    render(() => <FallbackList {...defaultProps} fallbacks={['model-a']} />);
+    expect(mockListSubscriptionPools).not.toHaveBeenCalled();
   });
 });

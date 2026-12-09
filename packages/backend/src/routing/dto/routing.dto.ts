@@ -49,6 +49,13 @@ export class ModelRouteDto {
   @MaxLength(MAX_PROVIDER_KEY_LABEL_LENGTH)
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   keyLabel?: string;
+
+  /** Named subscription pool id. Expanded into its member connections at proxy time. */
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  pool?: string;
 }
 
 export class AgentNameParamDto {

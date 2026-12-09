@@ -8,9 +8,10 @@ vi.mock('../../../src/services/api/core.js', () => ({
 }));
 
 import {
+  createSubscriptionPool,
+  deleteSubscriptionPool,
   listSubscriptionPools,
-  reorderSubscriptionConnections,
-  setSubscriptionPool,
+  updateSubscriptionPool,
 } from '../../../src/services/api/subscription-pools.js';
 
 describe('subscription pool API', () => {
@@ -27,22 +28,29 @@ describe('subscription pool API', () => {
     });
   });
 
-  it('saves a mode and an order for one provider', async () => {
-    fetchMutate.mockResolvedValue({ provider: 'anthropic', mode: 'cycle' });
-    await setSubscriptionPool('anthropic/extra', 'cycle');
-    await reorderSubscriptionConnections('anthropic', ['victor', 'ada']);
+  it('creates, updates and deletes a pool', async () => {
+    fetchMutate.mockResolvedValue({});
+    const input = {
+      provider: 'anthropic',
+      name: 'team',
+      mode: 'cycle' as const,
+      members: ['victor', 'ada'],
+    };
+    await createSubscriptionPool(input);
+    await updateSubscriptionPool('a/b', { mode: 'failover' });
+    await deleteSubscriptionPool('a/b');
     expect(fetchMutate).toHaveBeenNthCalledWith(
       1,
-      '/providers/anthropic%2Fextra/subscription-pool',
-      expect.objectContaining({ method: 'PUT', body: JSON.stringify({ mode: 'cycle' }) }),
+      '/providers/subscription-pools',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify(input) }),
     );
     expect(fetchMutate).toHaveBeenNthCalledWith(
       2,
-      '/providers/anthropic/keys/order',
-      expect.objectContaining({
-        method: 'PUT',
-        body: JSON.stringify({ labels: ['victor', 'ada'], authType: 'subscription' }),
-      }),
+      '/providers/subscription-pools/a%2Fb',
+      expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ mode: 'failover' }) }),
     );
+    expect(fetchMutate).toHaveBeenNthCalledWith(3, '/providers/subscription-pools/a%2Fb', {
+      method: 'DELETE',
+    });
   });
 });

@@ -1,37 +1,25 @@
-import type { ModelRoute } from 'manifest-shared';
 import {
-  parseSubscriptionPoolMode,
+  normalizeMemberLabels,
+  orderPoolMembers,
   pickCycledMember,
-  subscriptionBackupRoutes,
-  SUBSCRIPTION_POOL_MAX_BACKUPS,
+  SUBSCRIPTION_POOL_MAX_HOPS,
   type PoolMember,
 } from '../subscription-pool';
 
 const member = (label: string, exhausted = false): PoolMember => ({ label, exhausted });
-
-describe('parseSubscriptionPoolMode', () => {
-  it('accepts the three modes and rejects anything else', () => {
-    expect(parseSubscriptionPoolMode('off')).toBe('off');
-    expect(parseSubscriptionPoolMode('failover')).toBe('failover');
-    expect(parseSubscriptionPoolMode('cycle')).toBe('cycle');
-    expect(parseSubscriptionPoolMode('round-robin')).toBeNull();
-    expect(parseSubscriptionPoolMode(1)).toBeNull();
-    expect(parseSubscriptionPoolMode(null)).toBeNull();
-  });
-});
 
 describe('pickCycledMember', () => {
   it('returns null for an empty pool', () => {
     expect(pickCycledMember([], 0)).toBeNull();
   });
 
-  it('walks in order and skips an exhausted connection when a live one remains', () => {
+  it('walks in order and skips an exhausted member when a live one remains', () => {
     const members = [member('victor', true), member('ada'), member('lin')];
     expect(pickCycledMember(members, 0)).toEqual({ label: 'ada', nextCursor: 2 });
     expect(pickCycledMember(members, 2)).toEqual({ label: 'lin', nextCursor: 0 });
   });
 
-  it('still picks a connection when every one is exhausted', () => {
+  it('still picks a member when every one is exhausted', () => {
     const members = [member('victor', true), member('ada', true)];
     expect(pickCycledMember(members, 1)).toEqual({ label: 'ada', nextCursor: 0 });
   });
@@ -43,76 +31,44 @@ describe('pickCycledMember', () => {
   });
 });
 
-describe('subscriptionBackupRoutes', () => {
-  const existing: ModelRoute[] = [
-    { provider: 'openai', authType: 'api_key', model: 'gpt-5.5', keyLabel: 'work' },
-  ];
-
-  it('leaves the chain alone when the pool is off or the hop is not a subscription', () => {
-    const members = [member('victor'), member('ada')];
-    expect(
-      subscriptionBackupRoutes({
-        provider: 'anthropic',
-        authType: 'subscription',
-        model: 'claude-sonnet-4',
-        mode: 'off',
-        members,
-        existing,
-      }),
-    ).toBe(existing);
-    expect(
-      subscriptionBackupRoutes({
-        provider: 'anthropic',
-        authType: 'api_key',
-        model: 'claude-sonnet-4',
-        mode: 'failover',
-        members,
-        existing,
-      }),
-    ).toBe(existing);
+describe('orderPoolMembers', () => {
+  it('returns nothing for an empty pool and keeps the cursor', () => {
+    expect(orderPoolMembers([], 'cycle', 3)).toEqual({ labels: [], nextCursor: 3 });
   });
 
-  it('inserts live siblings before exhausted ones and keeps configured fallbacks after', () => {
-    const routes = subscriptionBackupRoutes({
-      provider: 'anthropic',
-      authType: 'subscription',
-      model: 'claude-sonnet-4',
-      mode: 'cycle',
-      members: [member('victor'), member('spent', true), member('ada')],
-      excludeLabel: ' victor ',
-      existing,
-    });
-    expect(routes.map((route) => route.keyLabel)).toEqual(['ada', 'spent', 'work']);
-    expect(routes[0]).toEqual({
-      provider: 'anthropic',
-      authType: 'subscription',
-      model: 'claude-sonnet-4',
-      keyLabel: 'ada',
-    });
-  });
-
-  it('does not repeat a sibling the operator already configured, and stops at the hop cap', () => {
-    const already: ModelRoute[] = [
-      {
-        provider: 'anthropic',
-        authType: 'subscription',
-        model: 'claude-sonnet-4',
-        keyLabel: 'ada',
-      },
-    ];
-    const members = Array.from({ length: SUBSCRIPTION_POOL_MAX_BACKUPS + 3 }, (_, index) =>
-      member(`acct-${index}`),
+  it('keeps the pool order in failover mode, with exhausted members last', () => {
+    const ordered = orderPoolMembers(
+      [member('victor', true), member('ada'), member('lin')],
+      'failover',
+      5,
     );
-    const routes = subscriptionBackupRoutes({
-      provider: 'Anthropic',
-      authType: 'subscription',
-      model: 'claude-sonnet-4',
-      mode: 'failover',
-      members: [member('ada'), ...members],
-      excludeLabel: null,
-      existing: already,
-      limit: 2,
+    expect(ordered).toEqual({ labels: ['ada', 'lin', 'victor'], nextCursor: 5 });
+  });
+
+  it('rotates to the next live member in cycle mode', () => {
+    const members = [member('victor'), member('ada'), member('lin')];
+    expect(orderPoolMembers(members, 'cycle', 1)).toEqual({
+      labels: ['ada', 'lin', 'victor'],
+      nextCursor: 2,
     });
-    expect(routes.map((route) => route.keyLabel)).toEqual(['acct-0', 'acct-1', 'ada']);
+  });
+
+  it('caps how many members one request tries', () => {
+    const members = Array.from({ length: SUBSCRIPTION_POOL_MAX_HOPS + 4 }, (_, i) =>
+      member(`acct-${i}`),
+    );
+    expect(orderPoolMembers(members, 'failover', 0).labels).toHaveLength(
+      SUBSCRIPTION_POOL_MAX_HOPS,
+    );
+  });
+});
+
+describe('normalizeMemberLabels', () => {
+  it('trims, keeps order, and drops case-insensitive duplicates', () => {
+    expect(normalizeMemberLabels([' victor ', 'Ada', 'VICTOR', 'ada'])).toEqual(['victor', 'Ada']);
+  });
+
+  it('rejects a blank label', () => {
+    expect(normalizeMemberLabels(['victor', '  '])).toBeNull();
   });
 });

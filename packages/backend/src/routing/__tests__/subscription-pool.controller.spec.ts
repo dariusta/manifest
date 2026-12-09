@@ -29,24 +29,41 @@ describe('TenantProvidersController subscription pools', () => {
     );
   });
 
-  it('lists and saves a pool for the acting tenant', async () => {
+  it('lists, creates, updates and deletes pools for the acting tenant', async () => {
+    const view = {
+      id: 'pool-1',
+      provider: 'anthropic',
+      name: 'team',
+      mode: 'failover',
+      members: ['victor'],
+    };
     const pools = {
-      list: jest.fn().mockResolvedValue([{ provider: 'anthropic', mode: 'cycle' }]),
-      setMode: jest.fn().mockResolvedValue({ provider: 'anthropic', mode: 'failover' }),
-      requireMode: jest.fn().mockReturnValue('failover'),
+      list: jest.fn().mockResolvedValue([view]),
+      create: jest.fn().mockResolvedValue(view),
+      update: jest.fn().mockResolvedValue({ ...view, mode: 'cycle' }),
+      remove: jest.fn().mockResolvedValue(undefined),
     };
     const ctrl = controller(pools as unknown as SubscriptionPoolService);
-    await expect(ctrl.listSubscriptionPools(ctx)).resolves.toEqual({
-      pools: [{ provider: 'anthropic', mode: 'cycle' }],
+    await expect(ctrl.listSubscriptionPools(ctx)).resolves.toEqual({ pools: [view] });
+
+    const body = {
+      provider: 'anthropic',
+      name: 'team',
+      mode: 'failover' as const,
+      members: ['victor'],
+    };
+    await expect(ctrl.createSubscriptionPool(ctx, body)).resolves.toEqual(view);
+    expect(pools.create).toHaveBeenCalledWith('tenant-1', body);
+
+    await expect(
+      ctrl.updateSubscriptionPool(ctx, { id: 'pool-1' }, { mode: 'cycle' }),
+    ).resolves.toMatchObject({ mode: 'cycle' });
+    expect(pools.update).toHaveBeenCalledWith('tenant-1', 'pool-1', { mode: 'cycle' });
+
+    await expect(ctrl.deleteSubscriptionPool(ctx, { id: 'pool-1' })).resolves.toEqual({
+      ok: true,
     });
-    await expect(ctrl.setSubscriptionPool(ctx, 'Anthropic', { mode: 'failover' })).resolves.toEqual(
-      {
-        provider: 'anthropic',
-        mode: 'failover',
-      },
-    );
-    expect(pools.requireMode).toHaveBeenCalledWith('failover');
-    expect(pools.setMode).toHaveBeenCalledWith('tenant-1', 'Anthropic', 'failover');
+    expect(pools.remove).toHaveBeenCalledWith('tenant-1', 'pool-1');
   });
 
   it('reorders subscription connections without requiring a harness', async () => {

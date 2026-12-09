@@ -1,6 +1,7 @@
 import { RoutingPresetEntity } from '../entities/routing-preset.entity';
 import { SubscriptionPool } from '../entities/subscription-pool.entity';
 import { AddSubscriptionPools1803300000000 } from './migrations/1803300000000-AddSubscriptionPools';
+import { NamedSubscriptionPools1803400000000 } from './migrations/1803400000000-NamedSubscriptionPools';
 import { AddRoutingPresets1803200000000 } from './migrations/1803200000000-AddRoutingPresets';
 import { AddCustomProviderAlias1802100000000 } from './migrations/1802100000000-AddCustomProviderAlias';
 import { CliAuthCode } from '../entities/cli-auth-code.entity';
@@ -219,6 +220,7 @@ export const entities = [
 ];
 
 export const migrations = [
+  NamedSubscriptionPools1803400000000,
   AddSubscriptionPools1803300000000,
   AddRoutingPresets1803200000000,
   AddCustomProviderAlias1802100000000,

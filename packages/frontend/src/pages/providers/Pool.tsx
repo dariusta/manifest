@@ -50,8 +50,9 @@ const Pool: Component = () => {
         <div>
           <h1 class="page-header__title">Pool</h1>
           <p class="page-header__subtitle">
-            Order named subscriptions from the same provider. The first serves requests. The rest
-            are backups, the same way routing fallbacks are.
+            Group a provider's subscription accounts into named pools. A provider can have as many
+            pools as you like, and an account can be in more than one. Pick a pool as a fallback in
+            Routing, and its accounts are tried in order.
           </p>
         </div>
       </div>
@@ -70,12 +71,11 @@ const Pool: Component = () => {
           names={names()}
           onChanged={() => void refetch()}
         />
-        <Show when={connections().filter((connection) => connection.is_active).length < 2}>
+        <Show when={connections().filter((connection) => connection.is_active).length === 0}>
           <div class="routing-card">
-            <h2 class="routing-card__tier">No pool yet</h2>
+            <h2 class="routing-card__tier">No subscriptions yet</h2>
             <p class="routing-card__desc">
-              Connect two subscriptions from the same provider, name them, then drag the backups
-              into order here.
+              Connect a subscription, name each account, then group them into pools here.
             </p>
             <A class="btn btn--primary btn--sm" href="/providers/subscriptions">
               Connect a subscription

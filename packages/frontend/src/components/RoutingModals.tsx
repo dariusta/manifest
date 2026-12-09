@@ -1,4 +1,12 @@
-import { Show, Suspense, createSignal, lazy, type Accessor, type Component } from 'solid-js';
+import {
+  Show,
+  Suspense,
+  createResource,
+  createSignal,
+  lazy,
+  type Accessor,
+  type Component,
+} from 'solid-js';
 import { useNavigate } from '@solidjs/router';
 import RoutingInstructionModal from './RoutingInstructionModal.js';
 import KeyPickerModal from './KeyPickerModal.js';
@@ -8,6 +16,7 @@ import KeyPickerModal from './KeyPickerModal.js';
 // provider-select chunk stay out of the Routing route's initial bundle.
 const ModelPickerModal = lazy(() => import('./ModelPickerModal.js'));
 import { PROVIDERS } from '../services/providers.js';
+import { listSubscriptionPools } from '../services/api/subscription-pools.js';
 import type {
   TierAssignment,
   AuthType,
@@ -65,6 +74,7 @@ interface RoutingModalsProps {
     providerId: string,
     authType?: AuthType,
     providerKeyLabel?: string,
+    poolId?: string,
   ) => void;
   onProviderUpdate: () => Promise<void>;
   onProviderPoll?: () => Promise<void>;
@@ -92,6 +102,19 @@ function providerDisplayName(providerId: string, customProviders: CustomProvider
 const RoutingModals: Component<RoutingModalsProps> = (props) => {
   const navigate = useNavigate();
   const [pendingOverride, setPendingOverride] = createSignal<PendingOverride | null>(null);
+  // Named subscription pools, offered as their own rows in the fallback
+  // picker. Loaded only while that picker is open; a failed read just hides
+  // the pool rows instead of breaking the picker.
+  const [pools] = createResource(
+    () => props.fallbackPickerTier() ?? false,
+    async () => {
+      try {
+        return (await listSubscriptionPools()).pools;
+      } catch {
+        return [];
+      }
+    },
+  );
   const requiredCapabilityForResponseMode = (
     responseMode: ResponseMode | undefined,
   ): ModelCapability | undefined => (responseMode === 'stream' ? 'stream' : undefined);
@@ -299,6 +322,24 @@ const RoutingModals: Component<RoutingModalsProps> = (props) => {
                 connectedProviders={props.connectedProviders()}
                 requiredCapability={requiredCapabilityForTier(tierId())}
                 onSelect={handleFallbackSelect}
+                pools={pools.latest ?? []}
+                // Task-specific fallbacks are saved without pools (that
+                // routing is being retired), so only offer pool rows elsewhere.
+                onSelectPool={
+                  props.specificityAssignments?.().some((a) => a.category === tierId())
+                    ? undefined
+                    : (tid, modelName, providerId, poolId) => {
+                        props.onFallbackPickerClose();
+                        props.onAddFallback(
+                          tid,
+                          modelName,
+                          providerId,
+                          'subscription',
+                          undefined,
+                          poolId,
+                        );
+                      }
+                }
                 onClose={props.onFallbackPickerClose}
                 onConnectProviders={() => {
                   props.onFallbackPickerClose();

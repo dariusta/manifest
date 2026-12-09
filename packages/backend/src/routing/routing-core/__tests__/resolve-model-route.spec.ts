@@ -255,3 +255,24 @@ describe('resolveFallbackRoutes', () => {
     );
   });
 });
+
+describe('pool routes', () => {
+  it('carries a pool onto the resolved route in place of a key pin', () => {
+    expect(resolveModelRoute('gpt-5.4', available, { keyLabel: 'victor', pool: 'pool-1' })).toEqual(
+      {
+        ok: true,
+        route: { provider: 'openai', authType: 'subscription', model: 'gpt-5.4', pool: 'pool-1' },
+      },
+    );
+  });
+
+  it('keeps a caller-sent pool on a new fallback route', () => {
+    const routes: ModelRoute[] = [
+      { provider: 'openai', authType: 'subscription', model: 'gpt-5.4', pool: 'pool-1' },
+    ];
+    expect(resolveFallbackRoutes(['gpt-5.4'], available, routes, [])).toEqual({
+      ok: true,
+      routes,
+    });
+  });
+});
