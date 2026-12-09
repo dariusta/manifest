@@ -1207,6 +1207,37 @@ describe('ProxyService — orchestration', () => {
       expect(body).toContain('M200');
     });
 
+    it('starts routing while guardrails are still checking', async () => {
+      let releaseLimits: (value: null) => void = () => {};
+      limitCheck.checkLimits.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            releaseLimits = () => resolve(null);
+          }),
+      );
+      resolveService.resolve.mockImplementation(async () => {
+        releaseLimits(null);
+        return {
+          tier: 'standard',
+          route: route('openai', 'api_key', 'gpt-4o'),
+          fallback_routes: null,
+          confidence: 0.9,
+          score: 5,
+          reason: 'scored',
+        };
+      });
+      fallbackService.tryForwardToProvider.mockResolvedValue({
+        response: new Response('{}', { status: 200 }),
+        isGoogle: false,
+        isAnthropic: false,
+        isChatGpt: false,
+      });
+
+      await svc.proxyRequest(baseOpts());
+
+      expect(fallbackService.tryForwardToProvider).toHaveBeenCalled();
+    });
+
     it('skips limit checks when agentName is missing', async () => {
       resolveService.resolve.mockResolvedValue({
         tier: 'standard',

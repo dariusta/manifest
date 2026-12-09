@@ -291,12 +291,10 @@ export class ProxyService {
     this.validatePayload(body, apiMode);
     if (routingSource !== body) this.validatePayload(routingSource, apiMode);
 
-    const limitMessage = await this.enforceLimits(tenantId, agentName);
-    if (limitMessage) {
-      return buildFriendlyResponse(limitMessage, body.stream === true, 'limit_exceeded', 'M200');
-    }
-
-    const resolved = await this.resolveRouting(
+    // Guardrails and routing do not depend on each other. The provider call
+    // still waits for both, but not for their sum.
+    const limitCheck = this.enforceLimits(tenantId, agentName);
+    const routing = this.resolveRouting(
       agentId,
       tenantId,
       routingSource,
@@ -306,6 +304,10 @@ export class ProxyService {
       headers,
       apiMode,
     );
+    const [limitMessage, resolved] = await Promise.all([limitCheck, routing]);
+    if (limitMessage) {
+      return buildFriendlyResponse(limitMessage, body.stream === true, 'limit_exceeded', 'M200');
+    }
     const responseMode = resolved.response_mode ?? DEFAULT_RESPONSE_MODE;
     const stream = body.stream === true || responseMode === 'stream';
     if (!resolved.route) {

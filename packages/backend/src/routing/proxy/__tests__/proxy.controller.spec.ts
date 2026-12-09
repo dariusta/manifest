@@ -959,6 +959,40 @@ describe('ProxyController', () => {
     expect(attemptRecording.save).toHaveBeenCalledTimes(1);
   });
 
+  it('opens the provider path before the pending Request insert finishes', async () => {
+    let releaseInsert: () => void = () => {};
+    jest.spyOn(recorder, 'recordPendingRequest').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releaseInsert = () => resolve(undefined);
+        }),
+    );
+    let providerStarted = false;
+    proxyService.proxyRequest.mockImplementation(async () => {
+      providerStarted = true;
+      releaseInsert();
+      return {
+        forward: {
+          response: new Response('{"choices":[]}', {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+          isGoogle: false,
+          isAnthropic: false,
+          isChatGpt: false,
+        },
+        meta: { tier: 'simple', model: 'gpt-4o', provider: 'openai', confidence: 0.9 },
+      };
+    });
+
+    await controller.chatCompletions(
+      mockRequest({ messages: [{ role: 'user', content: 'hi' }] }) as never,
+      mockResponse().res as never,
+    );
+
+    expect(providerStarted).toBe(true);
+  });
+
   it('keeps routing when pending Request recording fails and tracks the provider attempt', async () => {
     jest.spyOn(recorder, 'recordPendingRequest').mockRejectedValueOnce(new Error('request write'));
     proxyService.proxyRequest.mockImplementation(
