@@ -273,19 +273,29 @@ describe('ProxyFallbackService.tryFallbacks — failure chain by status code', (
     }
   });
 
-  it('respects an upstream rate-limit cooldown before calling the same route again', async () => {
+  it('always dials the provider again after an upstream 429 without a local cooldown', async () => {
     // The rate-limit cooldown was removed deliberately: Manifest always dials
     // the provider and surfaces the provider's own 429 verbatim instead of
     // synthesizing a local "temporarily cooling down" response.
-    providerClient.forward.mockResolvedValue({
-      response: new Response('rate limit', {
-        status: 429,
-        headers: { 'retry-after': '120' },
-      }),
-      isGoogle: false,
-      isAnthropic: true,
-      isChatGpt: false,
-    });
+    providerClient.forward
+      .mockResolvedValueOnce({
+        response: new Response('rate limit', {
+          status: 429,
+          headers: { 'retry-after': '120' },
+        }),
+        isGoogle: false,
+        isAnthropic: true,
+        isChatGpt: false,
+      })
+      .mockResolvedValueOnce({
+        response: new Response('rate limit again', {
+          status: 429,
+          headers: { 'retry-after': '60' },
+        }),
+        isGoogle: false,
+        isAnthropic: true,
+        isChatGpt: false,
+      });
 
     const opts = {
       provider: 'anthropic',
@@ -305,79 +315,18 @@ describe('ProxyFallbackService.tryFallbacks — failure chain by status code', (
     expect(first.response.status).toBe(429);
     expect(second.response.status).toBe(429);
     expect(first.providerCallStarted).toBe(true);
-    expect(second.providerCallStarted).toBe(false);
+    expect(second.providerCallStarted).toBe(true);
+    expect(second.response.headers.get('retry-after')).toBe('60');
     const secondBody = await second.response.text();
-    expect(secondBody).toContain('temporarily cooling down');
-    expect(providerClient.forward).toHaveBeenCalledTimes(1);
-  });
-
-  it('does not resolve credentials for a fallback that is already cooling down', async () => {
-    providerClient.forward.mockResolvedValue({
-      response: new Response('rate limit', {
-        status: 429,
-        headers: { 'retry-after': '120' },
-      }),
-      isGoogle: false,
-      isAnthropic: true,
-      isChatGpt: false,
-    });
-    await service.tryForwardToProvider({
-      provider: 'anthropic',
-      apiKey: 'sk-test',
-      model: 'claude-sonnet-4-6',
-      body,
-      stream: false,
-      sessionKey: 'sess-1',
-      agentId: 'agent-1',
-      providerKeyLabel: 'Claude Code',
-      authType: 'subscription',
-    });
-    providerClient.forward.mockResolvedValue({
-      response: new Response('{}', { status: 200 }),
-      isGoogle: false,
-      isAnthropic: false,
-      isChatGpt: false,
-    });
-
-    const result = await runFallbacks(
-      ['claude-sonnet-4-6', 'gpt-4o'],
-      [
-        {
-          provider: 'anthropic',
-          authType: 'subscription',
-          model: 'claude-sonnet-4-6',
-          keyLabel: 'Claude Code',
-        },
-        route('openai', 'gpt-4o'),
-      ],
-    );
-
-    expect(providerKeyService.getProviderApiKey).toHaveBeenCalledTimes(1);
-    expect(providerKeyService.getProviderApiKey).toHaveBeenCalledWith(
-      'user-1',
-      'openai',
-      'api_key',
-      undefined,
-      'agent-1',
-    );
+    expect(secondBody).toBe('rate limit again');
+    expect(secondBody).not.toContain('temporarily cooling down');
     expect(providerClient.forward).toHaveBeenCalledTimes(2);
-    expect(result.failures[0]).toMatchObject({
-      model: 'claude-sonnet-4-6',
-      provider: 'anthropic',
-      status: 429,
-      providerCallStarted: false,
-    });
-    expect(result.failures[0].errorBody).toContain('temporarily cooling down');
-    expect(result.success?.model).toBe('gpt-4o');
   });
 
-  it('assigns sequential attempt numbers across a skipped primary and a forwarded fallback', async () => {
+  it('assigns sequential attempt numbers across a skipped 401 credential and a forwarded fallback', async () => {
     providerClient.forward
       .mockResolvedValueOnce({
-        response: new Response('rate limit', {
-          status: 429,
-          headers: { 'retry-after': '120' },
-        }),
+        response: new Response('invalid api key', { status: 401 }),
         isGoogle: false,
         isAnthropic: true,
         isChatGpt: false,
@@ -391,14 +340,15 @@ describe('ProxyFallbackService.tryFallbacks — failure chain by status code', (
 
     const primaryRoute = {
       provider: 'anthropic',
-      apiKey: '«reda...…»',
+      apiKey: 'sk-bad-key',
       model: 'claude-sonnet-4-6',
       body,
       stream: false,
       sessionKey: 'sess-1',
       agentId: 'agent-1',
+      tenantId: 'tenant-1',
       providerKeyLabel: 'Claude Code',
-      authType: 'subscription',
+      authType: 'api_key',
     };
     await service.tryForwardToProvider(primaryRoute);
 
@@ -418,6 +368,7 @@ describe('ProxyFallbackService.tryFallbacks — failure chain by status code', (
     const fallback = await service.tryForwardToProvider({
       ...primaryRoute,
       provider: 'openai',
+      apiKey: 'sk-good-key',
       model: 'gpt-4o',
       authType: 'api_key',
       providerKeyLabel: 'OpenAI',

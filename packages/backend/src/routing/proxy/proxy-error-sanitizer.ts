@@ -218,6 +218,11 @@ export function classifyProviderError(
   };
 }
 
+export function isGenericProviderErrorMessage(status: number, message: string): boolean {
+  const generic = KNOWN_ERROR_MESSAGES[status] ?? `Upstream provider returned HTTP ${status}`;
+  return message === generic;
+}
+
 export function sanitizeProviderError(status: number, rawBody: string, nodeEnv?: string): string {
   const generic = KNOWN_ERROR_MESSAGES[status] ?? `Upstream provider returned HTTP ${status}`;
   const endpointError = htmlEndpointError(status, rawBody);

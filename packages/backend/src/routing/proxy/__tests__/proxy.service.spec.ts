@@ -115,10 +115,7 @@ describe('ProxyService — orchestration', () => {
   >;
   let limitCheck: jest.Mocked<Pick<LimitCheckService, 'checkLimits'>>;
   let fallbackService: jest.Mocked<
-    Pick<
-      ProxyFallbackService,
-      'tryForwardToProvider' | 'retryWireBody' | 'tryFallbacks' | 'skipCoolingDownRoute'
-    >
+    Pick<ProxyFallbackService, 'tryForwardToProvider' | 'retryWireBody' | 'tryFallbacks'>
   >;
   let configService: ConfigService;
   let signatureCache: ThoughtSignatureCache;
@@ -188,7 +185,6 @@ describe('ProxyService — orchestration', () => {
       tryForwardToProvider: jest.fn(),
       retryWireBody: jest.fn(),
       tryFallbacks: jest.fn(),
-      skipCoolingDownRoute: jest.fn().mockReturnValue(null),
     };
     configService = { get: jest.fn().mockReturnValue(undefined) } as unknown as ConfigService;
     signatureCache = {
@@ -335,59 +331,6 @@ describe('ProxyService — orchestration', () => {
       await expect(svc.proxyRequest(baseOpts({ body } as never))).resolves.toBeDefined();
       expect(body.messages).toHaveLength(1001);
       expect(fallbackService.tryForwardToProvider.mock.calls[0][0].body).toBe(body);
-    });
-
-    it('does not resolve credentials when the primary route is already cooling down', async () => {
-      resolveService.resolve.mockResolvedValue({
-        tier: 'standard',
-        route: route('anthropic', 'subscription', 'claude-sonnet-4-6'),
-        fallback_routes: [route('openai', 'api_key', 'gpt-4o')],
-        confidence: 0.9,
-        score: 5,
-        reason: 'scored',
-      });
-      fallbackService.skipCoolingDownRoute.mockReturnValue({
-        response: new Response(JSON.stringify({ error: { message: 'cooling down' } }), {
-          status: 429,
-        }),
-        isGoogle: false,
-        isAnthropic: true,
-        isChatGpt: false,
-        providerCallStarted: false,
-      });
-      fallbackService.tryFallbacks.mockResolvedValue({ success: null, failures: [] });
-
-      await svc.proxyRequest(baseOpts());
-
-      expect(providerKeyService.selectProviderKey).not.toHaveBeenCalled();
-      expect(fallbackService.tryForwardToProvider).not.toHaveBeenCalled();
-      expect(fallbackService.tryFallbacks).toHaveBeenCalled();
-    });
-
-    it('returns the cooling-down skip when no fallback remains', async () => {
-      resolveService.resolve.mockResolvedValue({
-        tier: 'standard',
-        route: route('anthropic', 'subscription', 'claude-sonnet-4-6'),
-        fallback_routes: null,
-        confidence: 0.9,
-        score: 5,
-        reason: 'scored',
-      });
-      fallbackService.skipCoolingDownRoute.mockReturnValue({
-        response: new Response(JSON.stringify({ error: { message: 'cooling down' } }), {
-          status: 429,
-        }),
-        isGoogle: false,
-        isAnthropic: true,
-        isChatGpt: false,
-        providerCallStarted: false,
-      });
-
-      const result = await svc.proxyRequest(baseOpts());
-
-      expect(result.forward.response.status).toBe(429);
-      expect(providerKeyService.selectProviderKey).not.toHaveBeenCalled();
-      expect(fallbackService.tryForwardToProvider).not.toHaveBeenCalled();
     });
 
     it("hands the caller's anthropic-beta header to the forward", async () => {
@@ -1205,6 +1148,37 @@ describe('ProxyService — orchestration', () => {
       const result = await svc.proxyRequest(baseOpts());
       const body = await result.forward.response.text();
       expect(body).toContain('M200');
+    });
+
+    it('starts routing while guardrails are still checking', async () => {
+      let releaseLimits: (value: null) => void = () => {};
+      limitCheck.checkLimits.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            releaseLimits = () => resolve(null);
+          }),
+      );
+      resolveService.resolve.mockImplementation(async () => {
+        releaseLimits(null);
+        return {
+          tier: 'standard',
+          route: route('openai', 'api_key', 'gpt-4o'),
+          fallback_routes: null,
+          confidence: 0.9,
+          score: 5,
+          reason: 'scored',
+        };
+      });
+      fallbackService.tryForwardToProvider.mockResolvedValue({
+        response: new Response('{}', { status: 200 }),
+        isGoogle: false,
+        isAnthropic: false,
+        isChatGpt: false,
+      });
+
+      await svc.proxyRequest(baseOpts());
+
+      expect(fallbackService.tryForwardToProvider).toHaveBeenCalled();
     });
 
     it('skips limit checks when agentName is missing', async () => {

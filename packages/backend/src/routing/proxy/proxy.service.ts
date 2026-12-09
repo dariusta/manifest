@@ -296,27 +296,28 @@ export class ProxyService {
     this.validatePayload(body, apiMode);
     if (routingSource !== body) this.validatePayload(routingSource, apiMode);
 
-    const limitMessage = await this.enforceLimits(tenantId, agentName);
+    // Guardrails and routing do not depend on each other. The provider call
+    // still waits for both, but not for their sum. Pool expansion runs after
+    // the limit check so a blocked request never advances a cycle-mode cursor.
+    const limitCheck = this.enforceLimits(tenantId, agentName);
+    const routing = this.resolveRouting(
+      agentId,
+      tenantId,
+      routingSource,
+      resolveRoutingChatBody,
+      sessionMomentumKey,
+      specificityOverride,
+      headers,
+      apiMode,
+    );
+    const [limitMessage, baseResolved] = await Promise.all([limitCheck, routing]);
     if (limitMessage) {
       return buildFriendlyResponse(limitMessage, body.stream === true, 'limit_exceeded', 'M200');
     }
 
     // A route that names a subscription pool becomes one concrete hop per pool
     // member here, so everything below sees ordinary single-connection routes.
-    const resolved = await this.expandPoolRoutes(
-      tenantId,
-      agentId,
-      await this.resolveRouting(
-        agentId,
-        tenantId,
-        routingSource,
-        resolveRoutingChatBody,
-        sessionMomentumKey,
-        specificityOverride,
-        headers,
-        apiMode,
-      ),
-    );
+    const resolved = await this.expandPoolRoutes(tenantId, agentId, baseResolved);
     const responseMode = resolved.response_mode ?? DEFAULT_RESPONSE_MODE;
     const stream = body.stream === true || responseMode === 'stream';
     if (!resolved.route) {
@@ -344,61 +345,6 @@ export class ProxyService {
     const paramMergeContext: ParamMergeContext | undefined = explicitModelOverride
       ? undefined
       : { agentId, scopeKey };
-    // A primary we already know is cooling down must not pay for key selection
-    // or an OAuth unwrap before the fallback that can actually answer.
-    const coolingSkip = this.fallbackService.skipCoolingDownRoute({
-      agentId,
-      provider: route.provider,
-      model: primaryModel,
-      authType: route.authType,
-      providerKeyLabel: routeLabel,
-      startProviderAttempt,
-    });
-    if (coolingSkip) {
-      const { signatureLookup, thinkingLookup } = this.buildCacheLookups(sessionCacheKey);
-      const willRunChain =
-        !explicitModelOverride &&
-        !!paramMergeContext &&
-        this.effectiveFallbackRoutes(resolved).length > 0;
-      if (willRunChain && paramMergeContext) {
-        const fallbackResult = await this.tryFallbackChain({
-          agentId,
-          tenantId,
-          resolved,
-          primaryModel,
-          forward: coolingSkip,
-          body,
-          resolveChatBody,
-          stream,
-          sessionKey,
-          sessionCacheKey,
-          providerCacheKey,
-          sessionMomentumKey,
-          signal,
-          signatureLookup,
-          thinkingLookup,
-          apiMode,
-          paramMergeContext,
-          primaryTenantProviderId: null,
-          primaryKeyLabel: routeLabel,
-          startProviderAttempt,
-          credentialDashboardUrl: getDashboardUrl(this.config, agentName, 'routing'),
-          clientAnthropicBeta: headers?.['anthropic-beta'],
-          inboundHeaders: headers,
-        });
-        if (fallbackResult) return fallbackResult;
-      }
-      this.recordTierIfScoring(sessionMomentumKey, resolved.tier);
-      this.recordCategoryIfValid(sessionMomentumKey, resolved.specificity_category);
-      return {
-        forward: coolingSkip,
-        meta: this.buildBaseMeta(resolved, primaryModel, {
-          provider_key_label: routeLabel,
-          attempt: coolingSkip.attempt,
-          providerCallStarted: false,
-        }),
-      };
-    }
     const credentials = await this.resolveCredentials(agentId, tenantId, {
       provider: route.provider,
       auth_type: route.authType,

@@ -1915,7 +1915,7 @@ describe('ProxyFallbackService', () => {
       expect(result.providerCallStarted).toBe(true);
     });
 
-    it('records a route cooldown when the healed retry is rate-limited', async () => {
+    it('does not record a local 429 cooldown when the healed retry is rate-limited', async () => {
       const retryWireBody = jest.fn().mockResolvedValue({
         response: new Response('rate limited', {
           status: 429,
@@ -1932,6 +1932,12 @@ describe('ProxyFallbackService', () => {
         isChatGpt: false,
         retryWireBody,
       };
+      providerClient.forward.mockResolvedValue({
+        response: new Response('{}', { status: 200 }),
+        isGoogle: false,
+        isAnthropic: false,
+        isChatGpt: false,
+      });
 
       await service.retryWireBody(
         original,
@@ -1945,8 +1951,8 @@ describe('ProxyFallbackService', () => {
         },
       );
 
-      // The next attempt on the same route must honor the cooldown instead of
-      // hammering a provider that just rate-limited the healed retry.
+      // Manifest always dials the provider instead of holding a local 429
+      // cooldown after a rate-limited retry.
       const next = await service.tryForwardToProvider({
         provider: 'openai',
         apiKey: 'sk-test',
@@ -1959,9 +1965,9 @@ describe('ProxyFallbackService', () => {
         providerKeyLabel: 'Work',
       });
 
-      expect(next.response.status).toBe(429);
-      expect(next.providerCallStarted).toBe(false);
-      expect(providerClient.forward).not.toHaveBeenCalled();
+      expect(next.response.status).toBe(200);
+      expect(next.providerCallStarted).toBe(true);
+      expect(providerClient.forward).toHaveBeenCalledTimes(1);
     });
   });
 

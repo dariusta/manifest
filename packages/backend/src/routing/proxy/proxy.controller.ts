@@ -320,6 +320,17 @@ export class ProxyController {
     await this.handleProxyRequest(req, res, 'generate_content');
   }
 
+  /** Recording is optional. A lookup failure must not reject the chat. */
+  private async resolveRecordingEnabled(agentId: string): Promise<boolean> {
+    if (!this.recordingConfig || !this.attemptRecording) return false;
+    try {
+      return this.attemptRecording.available && (await this.recordingConfig.isRecording(agentId));
+    } catch (e: unknown) {
+      this.logger.warn(`Failed to resolve attempt recording config: ${e}`);
+      return false;
+    }
+  }
+
   private async handleProxyRequest(
     req: Request & { ingestionContext: IngestionContext },
     res: ExpressResponse,
@@ -346,9 +357,12 @@ export class ProxyController {
     res.once('close', () => clientAbort.abort());
     const startTime = Date.now();
 
-    // The Request exists as pending from ingress, before Manifest routes it or
-    // starts any provider call. A recording failure must not reject user traffic.
-    await this.recorder
+    // The ledger insert must not sit in front of the provider connection. A
+    // terminal writer uses orUpdate, and this pending insert uses orIgnore, so
+    // a late insert cannot downgrade a row that already finished. Attempt
+    // inserts still wait on this promise: they carry a foreign key to the
+    // Request. A recording failure must not reject user traffic.
+    const requestInserted = this.recorder
       .recordPendingRequest(req.ingestionContext, {
         requestId,
         timestamp: new Date(startTime).toISOString(),
@@ -359,18 +373,13 @@ export class ProxyController {
         requestHeaders,
         apiMode,
       })
-      .catch((e) => this.logger.warn(`Failed to record pending Request: ${e}`));
+      .then(() => true)
+      .catch((e: unknown) => {
+        this.logger.warn(`Failed to record pending Request: ${e}`);
+        return false;
+      });
 
-    if (this.recordingConfig && this.attemptRecording) {
-      try {
-        recordingEnabled =
-          this.attemptRecording.available &&
-          (await this.recordingConfig.isRecording(req.ingestionContext.agentId));
-      } catch (e) {
-        recordingEnabled = false;
-        this.logger.warn(`Failed to resolve attempt recording config: ${e}`);
-      }
-    }
+    const recordingReady = this.resolveRecordingEnabled(req.ingestionContext.agentId);
 
     let attemptSequence = 0;
     // Every attempt that inserted a pending row, so a caller disconnect can
@@ -429,9 +438,19 @@ export class ProxyController {
           .save(tenantId, requestId, attempt.id, capture.buildRecording())
           .catch((e) => this.logger.warn(`Failed to finish Provider Attempt recording: ${e}`));
       };
-      attempt.pendingWrite = this.recorder
-        .recordPendingProviderAttempt(req.ingestionContext, requestId, attempt, start)
-        .catch((e) => {
+      // Wait for the Request row so the attempt's foreign key can land, but
+      // do not skip the attempt insert if that write failed: the terminal
+      // writer inserts the outcome itself when pendingWrite resolves false.
+      attempt.pendingWrite = requestInserted
+        .then(() =>
+          this.recorder.recordPendingProviderAttempt(
+            req.ingestionContext,
+            requestId,
+            attempt,
+            start,
+          ),
+        )
+        .catch((e: unknown) => {
           this.logger.warn(`Failed to record pending Provider Attempt: ${e}`);
           return false;
         });
@@ -447,9 +466,15 @@ export class ProxyController {
     // upgrade message / real 402), but still gets a Manifest-policy row in
     // agent_messages so the Messages tab explains why the request never routed.
     // Billing counters exclude Manifest-origin rows, so this does not consume
-    // quota or push the tenant further over the limit.
+    // quota or push the tenant further over the limit. The recording lookup
+    // does not depend on the plan check, so they run together. Neither waits
+    // on the ledger insert.
     try {
-      await this.planService.assertWithinRequestLimit(req.ingestionContext);
+      const [, enabled] = await Promise.all([
+        this.planService.assertWithinRequestLimit(req.ingestionContext),
+        recordingReady,
+      ]);
+      recordingEnabled = enabled;
     } catch (err: unknown) {
       if (err instanceof HttpException && err.getStatus() === HttpStatus.PAYMENT_REQUIRED) {
         this.recordManifestBlockedRequest(

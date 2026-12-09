@@ -51,7 +51,11 @@ import { qualifyChatGptResponse } from './chatgpt-response-qualifier';
 import { isProviderAvailableForDeployment } from '../../common/utils/provider-availability';
 import { ManifestError } from '../../common/errors/manifest-error';
 import { MANAGED_FREE_PROVIDER_BY_ID } from '../../common/constants/managed-free-providers';
-import { CLAUDE_CODE_PROVIDER_OWNED_HEADERS } from '../../common/constants/subscription-clients';
+import {
+  ANTIGRAVITY_ENDPOINT_DAILY,
+  ANTIGRAVITY_ENDPOINT_PROD,
+  CLAUDE_CODE_PROVIDER_OWNED_HEADERS,
+} from '../../common/constants/subscription-clients';
 import { isBedrockProvider } from '../bedrock-region';
 import { getBedrockRuntimeCapabilities } from '../bedrock-runtime-capabilities';
 
@@ -324,6 +328,45 @@ function anthropicThinkingEffort(
   return isRecord(body.thinking) && body.thinking.type === 'disabled' ? 'none' : undefined;
 }
 
+// OpenAI-compatible endpoints that speak the `{ thinking: { type: 'enabled' | 'disabled' } }`
+// dialect. When translating an inbound Anthropic Messages request, strip
+// Anthropic-only fields (`budget_tokens`, `display`) and drop `{ type: 'adaptive' }`
+// so these hosts don't 400 on Anthropic-native thinking shapes.
+const OPENAI_THINKING_DIALECT_ENDPOINTS = new Set([
+  'deepseek',
+  'moonshot',
+  'zai',
+  'zai-subscription',
+  'xiaomi',
+  'xiaomi-subscription',
+  'opencode-go',
+  'opencode-zen',
+]);
+const ANTHROPIC_THINKING_PASSTHROUGH_ENDPOINTS = new Set(['openrouter', 'custom']);
+const TOP_K_COMPATIBLE_OPENAI_ENDPOINTS = new Set(['openrouter', 'custom', 'fireworks', 'meta']);
+
+function sanitizeAnthropicFieldsForOpenAiCompatible(
+  body: Record<string, unknown>,
+  endpointKey: string,
+): void {
+  const lower = endpointKey.toLowerCase();
+  if ('thinking' in body && !ANTHROPIC_THINKING_PASSTHROUGH_ENDPOINTS.has(lower)) {
+    if (OPENAI_THINKING_DIALECT_ENDPOINTS.has(lower)) {
+      const thinking = isRecord(body.thinking) ? body.thinking : undefined;
+      if (thinking && (thinking.type === 'enabled' || thinking.type === 'disabled')) {
+        body.thinking = { type: thinking.type };
+      } else {
+        delete body.thinking;
+      }
+    } else {
+      delete body.thinking;
+    }
+  }
+  if ('top_k' in body && !TOP_K_COMPATIBLE_OPENAI_ENDPOINTS.has(lower)) {
+    delete body.top_k;
+  }
+}
+
 function applyAnthropicThinkingForOpenAi(
   body: Record<string, unknown>,
   supportsReasoning: boolean,
@@ -517,6 +560,11 @@ export class ProviderClient {
     }
     opts.attempt?.recordOutboundHeaders?.(finalHeaders);
 
+    const geminiSubscriptionFallbackUrl =
+      endpointKey === 'gemini-subscription' && url.startsWith(ANTIGRAVITY_ENDPOINT_DAILY)
+        ? `${ANTIGRAVITY_ENDPOINT_PROD}${url.slice(ANTIGRAVITY_ENDPOINT_DAILY.length)}`
+        : undefined;
+
     const retryWireBody = async (
       wireRequestBody: Record<string, unknown>,
       attempt: ProviderAttemptRef | undefined = opts.attempt,
@@ -541,7 +589,7 @@ export class ProviderClient {
         }
       }
 
-      const result = await this.executeFetch(url, finalHeaders, wireRequestBody, signal, stream, {
+      const fetchFormatFlags = {
         isGoogle,
         isAnthropic,
         isChatGpt,
@@ -551,7 +599,37 @@ export class ProviderClient {
         claudeCodeToolAliases: takeClaudeCodeToolAliases(wireRequestBody),
         responsesToolNames:
           opts.apiMode === 'responses' ? responsesToolNames(body.tools) : undefined,
-      });
+      };
+      let activeUrl = url;
+      let result = await this.executeFetch(
+        activeUrl,
+        finalHeaders,
+        wireRequestBody,
+        signal,
+        stream,
+        fetchFormatFlags,
+      );
+      // Mirror CodeAssistClientService: fall back from the daily staging host
+      // to production cloudcode-pa on 404 or 5xx.
+      if (
+        geminiSubscriptionFallbackUrl &&
+        !signal?.aborted &&
+        (result.response.status === HttpStatus.NOT_FOUND || result.response.status >= 500)
+      ) {
+        this.logger.warn(
+          `Gemini subscription endpoint ${ANTIGRAVITY_ENDPOINT_DAILY} returned ${result.response.status}; retrying on ${ANTIGRAVITY_ENDPOINT_PROD}`,
+        );
+        void result.response.body?.cancel().catch(() => undefined);
+        activeUrl = geminiSubscriptionFallbackUrl;
+        result = await this.executeFetch(
+          activeUrl,
+          finalHeaders,
+          wireRequestBody,
+          signal,
+          stream,
+          fetchFormatFlags,
+        );
+      }
       const response =
         !stream &&
         endpoint.format === 'openai' &&
@@ -577,7 +655,7 @@ export class ProviderClient {
       return {
         ...qualifiedResult,
         wireRequestBody,
-        wireRequestUrl: url,
+        wireRequestUrl: activeUrl,
         wireFormat: resolvedWireFormat,
         wireApiMode: resolvedWireApiMode,
         retryWireBody,
@@ -963,7 +1041,7 @@ export class ProviderClient {
           : {};
       sanitized.stream_options = { ...existing, include_usage: true };
     }
-    const requestBody = { ...sanitized, model: bareModel, stream };
+    const requestBody: Record<string, unknown> = { ...sanitized, model: bareModel, stream };
     if (endpointKey === 'openai') {
       if (ctx.apiMode === 'messages') {
         applyAnthropicUserIdForOpenAi(requestBody);
@@ -971,8 +1049,11 @@ export class ProviderClient {
           requestBody,
           this.modelSupportsReasoning(endpointKey, ctx.model),
         );
+        delete requestBody.top_k;
       }
       applyHashedPromptCacheKey(requestBody, ctx.providerCacheKey);
+    } else if (ctx.apiMode === 'messages') {
+      sanitizeAnthropicFieldsForOpenAiCompatible(requestBody, endpointKey);
     }
     if (endpointKey === 'mistral') {
       applyHashedPromptCacheKey(requestBody, ctx.providerCacheKey);

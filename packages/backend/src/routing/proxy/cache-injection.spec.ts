@@ -196,4 +196,38 @@ describe('injectOpenRouterCacheControl', () => {
       { type: 'text', text: 'Large reference block', cache_control: EPHEMERAL },
     ]);
   });
+
+  it('does not mutate shared content blocks or tool objects across fallback hops', () => {
+    const sharedBlock = { type: 'text', text: 'Shared block' };
+    const sharedTool = { type: 'function', function: { name: 'search' } };
+    const sharedMessages = [{ role: 'system', content: [sharedBlock] }];
+    const sharedTools = [sharedTool];
+
+    const qwenBody: Record<string, unknown> = {
+      messages: sharedMessages,
+      tools: sharedTools,
+    };
+    injectOpenAiMessageCacheControl(qwenBody);
+
+    const openRouterBody: Record<string, unknown> = {
+      messages: sharedMessages,
+      tools: sharedTools,
+    };
+    injectOpenRouterCacheControl(openRouterBody);
+
+    expect(sharedBlock).toEqual({ type: 'text', text: 'Shared block' });
+    expect(sharedTool).toEqual({ type: 'function', function: { name: 'search' } });
+    expect(
+      (
+        (qwenBody.messages as Array<{ content: unknown[] }>)[0].content[0] as Record<
+          string,
+          unknown
+        >
+      ).cache_control,
+    ).toEqual(EPHEMERAL);
+    expect(
+      ((openRouterBody.tools as Array<Record<string, unknown>>)[0] as Record<string, unknown>)
+        .cache_control,
+    ).toEqual(EPHEMERAL);
+  });
 });
