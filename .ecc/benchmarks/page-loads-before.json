@@ -1,26 +1,162 @@
 {
-  "ranAt": "2026-12-09T21:38:48.902Z",
+  "ranAt": "2026-12-09T22:27:51.007Z",
   "base": "http://127.0.0.1:38240",
   "runs": 5,
   "fixture": {
     "providers": 3,
     "messages": 5000
   },
+  "conditions": {
+    "coldMechanism": "restart-cmd",
+    "restartCmdProvided": true,
+    "backendBootMs": 18366,
+    "coldSamplesPerEndpoint": 1,
+    "auth": "better-auth-session-cookie",
+    "note": "coldMs is a single sample (a second cold hit is not cold); warmMs is the median of warmSamples."
+  },
   "results": [
     {
       "endpoint": "/api/v1/providers/plan-usage",
-      "coldMs": 7777,
-      "warmMs": 2298
+      "coldMs": 106,
+      "warmMs": 128,
+      "ok": true,
+      "coldSamples": [
+        106
+      ],
+      "warmSamples": [
+        77,
+        104,
+        128,
+        168,
+        149
+      ],
+      "warmStats": {
+        "min": 77,
+        "median": 128,
+        "max": 168
+      },
+      "statuses": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "probeOutcomes": [
+        [
+          "needs_reconnect",
+          "unsupported",
+          "unsupported",
+          "needs_reconnect",
+          "unsupported",
+          "unsupported",
+          "unsupported"
+        ],
+        [
+          "needs_reconnect",
+          "unsupported",
+          "unsupported",
+          "needs_reconnect",
+          "unsupported",
+          "unsupported",
+          "unsupported"
+        ],
+        [
+          "needs_reconnect",
+          "unsupported",
+          "unsupported",
+          "needs_reconnect",
+          "unsupported",
+          "unsupported",
+          "unsupported"
+        ],
+        [
+          "needs_reconnect",
+          "unsupported",
+          "unsupported",
+          "needs_reconnect",
+          "unsupported",
+          "unsupported",
+          "unsupported"
+        ],
+        [
+          "needs_reconnect",
+          "unsupported",
+          "unsupported",
+          "needs_reconnect",
+          "unsupported",
+          "unsupported",
+          "unsupported"
+        ],
+        [
+          "needs_reconnect",
+          "unsupported",
+          "unsupported",
+          "needs_reconnect",
+          "unsupported",
+          "unsupported",
+          "unsupported"
+        ]
+      ]
     },
     {
       "endpoint": "/api/v1/billing/status",
-      "coldMs": 31,
-      "warmMs": 15
+      "coldMs": 6,
+      "warmMs": 3,
+      "ok": true,
+      "coldSamples": [
+        6
+      ],
+      "warmSamples": [
+        3,
+        3,
+        3,
+        3,
+        3
+      ],
+      "warmStats": {
+        "min": 3,
+        "median": 3,
+        "max": 3
+      },
+      "statuses": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ]
     },
     {
       "endpoint": "/api/v1/providers/usage",
-      "coldMs": 7807,
-      "warmMs": 9
+      "coldMs": 49,
+      "warmMs": 4,
+      "ok": true,
+      "coldSamples": [
+        49
+      ],
+      "warmSamples": [
+        4,
+        5,
+        6,
+        4,
+        4
+      ],
+      "warmStats": {
+        "min": 4,
+        "median": 4,
+        "max": 6
+      },
+      "statuses": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ]
     }
   ]
 }
