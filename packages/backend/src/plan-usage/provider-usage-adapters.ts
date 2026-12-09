@@ -70,14 +70,14 @@ interface ProbeRequest {
 interface ProbeDefinition {
   source: string;
   authTypes?: TenantProvider['auth_type'][];
-  url: (connection: TenantProvider) => string;
+  url: (connection: TenantProvider, credential: CredentialParts) => string;
   /**
    * Further endpoints to try, in order, when the previous one answered
    * without usable data (non-2xx other than auth/rate-limit, or a body that
    * parses to nothing). Used where one credential may live in either of two
    * regions.
    */
-  fallbackRequests?: (connection: TenantProvider) => ProbeRequest[];
+  fallbackRequests?: (connection: TenantProvider, credential: CredentialParts) => ProbeRequest[];
   method: 'GET' | 'POST';
   headers: (credential: CredentialParts) => Record<string, string>;
   body?: (credential: CredentialParts, connection: TenantProvider) => string;
@@ -241,6 +241,119 @@ export function parseOpenAiUsage(body: unknown): ParsedProviderUsage {
     ...(typeof rateLimit['limit_reached'] === 'boolean'
       ? { overage: { exhausted: rateLimit['limit_reached'] } }
       : {}),
+  };
+}
+
+/** The only hosts a MiniMax subscription token is ever sent to. */
+const MINIMAX_USAGE_ORIGINS = new Set(['https://api.minimax.io', 'https://api.minimaxi.com']);
+const MINIMAX_USAGE_PATH = '/v1/token_plan/remains';
+/** MiniMax window status: 1 = limited, 2 = exhausted, 3 = unlimited. */
+const MINIMAX_UNLIMITED = 3;
+
+/**
+ * The host that issued the token, which is the one that can answer for it.
+ * A resource URL that is not a MiniMax origin is ignored rather than trusted,
+ * so a tampered or unexpected value can never redirect the token elsewhere.
+ */
+function minimaxUsageOrigin(credential: CredentialParts, connection: TenantProvider): string {
+  if (credential.resource) {
+    try {
+      const origin = new URL(credential.resource).origin;
+      if (MINIMAX_USAGE_ORIGINS.has(origin)) return origin;
+    } catch {
+      // Not a URL: fall through to the connection's region.
+    }
+  }
+  return connection.region === 'cn' ? 'https://api.minimaxi.com' : 'https://api.minimax.io';
+}
+
+/** Name the rolling window by its own length; MiniMax's default is five hours. */
+function minimaxIntervalName(row: Record<string, unknown>): string {
+  const start = finite(row['start_time']);
+  const end = finite(row['end_time']);
+  if (start === undefined || end === undefined || end <= start) return '5-hour';
+  const hours = Math.round((end - start) / 3_600_000);
+  return hours >= 1 && hours <= 48 ? `${hours}-hour` : '5-hour';
+}
+
+function minimaxWindow(
+  row: Record<string, unknown>,
+  period: 'interval' | 'weekly',
+  name: string,
+  resetKey: string,
+): ProviderQuotaWindow | null {
+  if (finite(row[`current_${period}_status`]) === MINIMAX_UNLIMITED)
+    return { name, unit: 'unlimited' };
+  const explicit = percent(row[`current_${period}_remaining_percent`]);
+  const total = finite(row[`current_${period}_total_count`]);
+  const count = finite(row[`current_${period}_usage_count`]);
+  // `*_usage_count` is what is left of the allowance in every response that
+  // predates the percent fields, which is the only reading available without one.
+  const fromCounts =
+    explicit === undefined &&
+    total !== undefined &&
+    total > 0 &&
+    count !== undefined &&
+    count >= 0 &&
+    count <= total
+      ? percent((count / total) * 100)
+      : undefined;
+  const remainingPercent = explicit ?? fromCounts;
+  if (remainingPercent === undefined) return null;
+  const resetAt = isoTime(row[resetKey], true);
+  return {
+    name,
+    remainingPercent,
+    usedPercent: 100 - remainingPercent,
+    ...(resetAt ? { resetAt } : {}),
+  };
+}
+
+/**
+ * The row that carries the chat quota: `general` on the token-plan API, or a
+ * row named for the model family. Rows for speech, image and video are ignored
+ * — Manifest only routes chat models through the subscription, and showing
+ * another family's allowance as the plan's would misreport it.
+ */
+function minimaxChatRow(rows: unknown[]): Record<string, unknown> | null {
+  for (const raw of rows) {
+    const row = record(raw);
+    if (!row || typeof row['model_name'] !== 'string') continue;
+    const name = row['model_name'].toLowerCase();
+    if (name !== 'general' && !name.startsWith('minimax-m')) continue;
+    // Status 3 on both windows with no allowance means the model has no quota
+    // bucket in this plan, not that it is unlimited.
+    if (
+      finite(row['current_interval_status']) === MINIMAX_UNLIMITED &&
+      finite(row['current_weekly_status']) === MINIMAX_UNLIMITED &&
+      finite(row['current_interval_total_count']) === 0 &&
+      finite(row['current_weekly_total_count']) === 0
+    ) {
+      continue;
+    }
+    return row;
+  }
+  return null;
+}
+
+/**
+ * MiniMax Token Plan quota from `GET /v1/token_plan/remains`, the endpoint the
+ * official MiniMax CLI uses for an OAuth subscription token. The payload holds
+ * one `model_remains` row per model family with a rolling and a weekly window.
+ */
+export function parseMinimaxUsage(body: unknown): ParsedProviderUsage {
+  const envelope = record(body);
+  if (!envelope) return { windows: [] };
+  const status = finite(record(envelope['base_resp'])?.['status_code']);
+  if (status !== undefined && status !== 0) return { windows: [] };
+  const rows = envelope['model_remains'];
+  const row = Array.isArray(rows) ? minimaxChatRow(rows) : null;
+  if (!row) return { windows: [] };
+  return {
+    windows: [
+      minimaxWindow(row, 'interval', minimaxIntervalName(row), 'end_time'),
+      minimaxWindow(row, 'weekly', 'Weekly', 'weekly_end_time'),
+    ].filter((window): window is ProviderQuotaWindow => window !== null),
   };
 }
 
@@ -649,6 +762,15 @@ const DEFINITIONS: Record<string, ProbeDefinition> = {
     }),
     parse: parseCopilotUsage,
   },
+  minimax: {
+    source: 'minimax_token_plan_remains',
+    url: (connection, credential) =>
+      `${minimaxUsageOrigin(credential, connection)}${MINIMAX_USAGE_PATH}`,
+    method: 'GET',
+    headers: bearer,
+    parse: parseMinimaxUsage,
+    unavailableMessage: 'MiniMax did not report chat plan usage for this subscription',
+  },
   moonshot: {
     source: 'kimi_reverse_engineered_coding_usage',
     url: () => 'https://api.kimi.com/coding/v1/usages',
@@ -775,10 +897,10 @@ export class ProviderUsageAdapterRegistry {
     const credential = credentialParts(rawCredential);
     const requests: ProbeRequest[] = [
       {
-        url: definition.url(connection),
+        url: definition.url(connection, credential),
         ...(definition.body ? { body: definition.body(credential, connection) } : {}),
       },
-      ...(definition.fallbackRequests?.(connection) ?? []),
+      ...(definition.fallbackRequests?.(connection, credential) ?? []),
     ];
     for (const request of requests) {
       const report = await this.probeOnce(definition, credential, request);

@@ -8,6 +8,7 @@ import {
   parseGeminiUsage,
   parseKimiUsage,
   parseMetaUsage,
+  parseMinimaxUsage,
   parseOpenAiUsage,
   parseZaiUsage,
 } from './provider-usage-adapters';
@@ -359,6 +360,124 @@ describe('provider usage response parsers', () => {
           remaining: 820000,
         },
       ],
+    });
+  });
+
+  describe('MiniMax Token Plan', () => {
+    // Shape of the official MiniMax CLI's quota fixture: one row per model
+    // family, window bounds in epoch milliseconds, and `*_usage_count` holding
+    // what is left of `*_total_count` in responses that predate the explicit
+    // percent fields.
+    const chatRow = {
+      model_name: 'MiniMax-M*',
+      start_time: 1776355200000,
+      end_time: 1776373200000,
+      current_interval_total_count: 1500,
+      current_interval_usage_count: 300,
+      current_weekly_total_count: 0,
+      current_weekly_usage_count: 0,
+      weekly_start_time: 1776009600000,
+      weekly_end_time: 1776614400000,
+    };
+
+    it('reads the chat row and omits a weekly window the plan has no allowance for', () => {
+      expect(
+        parseMinimaxUsage({
+          base_resp: { status_code: 0, status_msg: 'success' },
+          model_remains: [
+            { ...chatRow, model_name: 'speech-hd', current_interval_usage_count: 0 },
+            chatRow,
+          ],
+        }),
+      ).toEqual({
+        windows: [
+          {
+            name: '5-hour',
+            remainingPercent: 20,
+            usedPercent: 80,
+            resetAt: new Date(1776373200000).toISOString(),
+          },
+        ],
+      });
+    });
+
+    it('prefers the explicit remaining percent and names the window by its own length', () => {
+      expect(
+        parseMinimaxUsage({
+          model_remains: [
+            {
+              model_name: 'general',
+              start_time: 1782043200000,
+              end_time: 1782057600000,
+              current_interval_total_count: 0,
+              current_interval_usage_count: 0,
+              current_interval_remaining_percent: 100,
+              current_interval_status: 1,
+              current_weekly_total_count: 0,
+              current_weekly_usage_count: 0,
+              current_weekly_remaining_percent: 70,
+              current_weekly_status: 1,
+              weekly_boost_permille: 1500,
+              weekly_start_time: 1781452800000,
+              weekly_end_time: 1782057600000,
+            },
+          ],
+        }).windows,
+      ).toEqual([
+        {
+          name: '4-hour',
+          remainingPercent: 100,
+          usedPercent: 0,
+          resetAt: new Date(1782057600000).toISOString(),
+        },
+        {
+          name: 'Weekly',
+          remainingPercent: 70,
+          usedPercent: 30,
+          resetAt: new Date(1782057600000).toISOString(),
+        },
+      ]);
+    });
+
+    it('marks a status-3 window unlimited and drops rows with no quota bucket in the plan', () => {
+      const noBucket = {
+        model_name: 'general',
+        current_interval_status: 3,
+        current_weekly_status: 3,
+        current_interval_total_count: 0,
+        current_weekly_total_count: 0,
+      };
+      expect(parseMinimaxUsage({ model_remains: [noBucket] })).toEqual({ windows: [] });
+      expect(
+        parseMinimaxUsage({
+          model_remains: [
+            noBucket,
+            {
+              model_name: 'MiniMax-M3',
+              current_interval_status: 3,
+              current_interval_remaining_percent: 100,
+              current_weekly_status: 1,
+              current_weekly_remaining_percent: 40,
+            },
+          ],
+        }).windows,
+      ).toEqual([
+        { name: '5-hour', unit: 'unlimited' },
+        { name: 'Weekly', remainingPercent: 40, usedPercent: 60 },
+      ]);
+    });
+
+    it.each([
+      ['an envelope error', { base_resp: { status_code: 1004 }, model_remains: [chatRow] }],
+      ['a non-object body', 'not json'],
+      ['rows without a chat model', { model_remains: [{ ...chatRow, model_name: 'speech-hd' }] }],
+      [
+        'a count that cannot be a remaining share',
+        { model_remains: [{ ...chatRow, current_interval_usage_count: 1501 }] },
+      ],
+      ['a row with no quota fields', { model_remains: [{ model_name: 'MiniMax-M*' }] }],
+    ])('reports no usage for %s', (_label, body) => {
+      expect(parseMinimaxUsage(body)).toEqual({ windows: [] });
     });
   });
 });
@@ -713,5 +832,105 @@ describe('ProviderUsageAdapterRegistry probes', () => {
     );
     expect(JSON.stringify(report)).not.toContain(secret);
     expect(report).toMatchObject({ status: 'unavailable', message: 'Provider usage unavailable' });
+  });
+
+  describe('MiniMax Token Plan', () => {
+    const remains = {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        base_resp: { status_code: 0 },
+        model_remains: [
+          {
+            model_name: 'MiniMax-M*',
+            current_interval_total_count: 1000,
+            current_interval_usage_count: 250,
+            current_interval_remaining_percent: 25,
+          },
+        ],
+      }),
+    };
+    const token = (resource?: string | null) =>
+      JSON.stringify({
+        t: 'minimax-access',
+        r: 'minimax-refresh-secret',
+        e: Date.now() + 1000,
+        ...(resource ? { u: resource } : {}),
+      });
+
+    it('asks the MiniMax host that issued the token, and never a host outside MiniMax', async () => {
+      const cases: Array<[string | undefined, string | null, string]> = [
+        [
+          'https://api.minimax.io/anthropic/v1',
+          null,
+          'https://api.minimax.io/v1/token_plan/remains',
+        ],
+        [
+          'https://api.minimaxi.com/anthropic/v1',
+          null,
+          'https://api.minimaxi.com/v1/token_plan/remains',
+        ],
+        [
+          'https://evil.example/anthropic/v1',
+          'cn',
+          'https://api.minimaxi.com/v1/token_plan/remains',
+        ],
+        ['not a url', null, 'https://api.minimax.io/v1/token_plan/remains'],
+        [undefined, 'cn', 'https://api.minimaxi.com/v1/token_plan/remains'],
+        [undefined, null, 'https://api.minimax.io/v1/token_plan/remains'],
+      ];
+      for (const [resource, region, endpoint] of cases) {
+        const fetchFn = jest.fn().mockResolvedValue(remains);
+        const report = await new ProviderUsageAdapterRegistry(fetchFn as never).probe(
+          connection({ provider: 'minimax', region }),
+          async () => token(resource),
+        );
+        expect(fetchFn).toHaveBeenCalledTimes(1);
+        expect(fetchFn).toHaveBeenCalledWith(
+          endpoint,
+          expect.objectContaining({
+            method: 'GET',
+            headers: expect.objectContaining({ Authorization: 'Bearer minimax-access' }),
+          }),
+        );
+        expect(JSON.stringify(fetchFn.mock.calls[0][1])).not.toContain('minimax-refresh-secret');
+        expect(report).toMatchObject({
+          status: 'live',
+          source: 'minimax_token_plan_remains',
+          windows: [{ name: '5-hour', remainingPercent: 25, usedPercent: 75 }],
+        });
+      }
+    });
+
+    it('explains when MiniMax answers without chat plan usage', async () => {
+      const fetchFn = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ base_resp: { status_code: 1004, status_msg: 'invalid api key' } }),
+      });
+      await expect(
+        new ProviderUsageAdapterRegistry(fetchFn as never).probe(
+          connection({ provider: 'minimax' }),
+          async () => token('https://api.minimax.io/anthropic/v1'),
+        ),
+      ).resolves.toEqual({
+        status: 'unavailable',
+        source: 'minimax_token_plan_remains',
+        fetchedAt: null,
+        windows: [],
+        message: 'MiniMax did not report chat plan usage for this subscription',
+      });
+    });
+
+    it('leaves pay-as-you-go MiniMax keys unsupported', async () => {
+      const loadCredential = jest.fn();
+      await expect(
+        new ProviderUsageAdapterRegistry(jest.fn() as never).probe(
+          connection({ provider: 'minimax', auth_type: 'api_key' }),
+          loadCredential,
+        ),
+      ).resolves.toMatchObject({ status: 'unsupported' });
+      expect(loadCredential).not.toHaveBeenCalled();
+    });
   });
 });
