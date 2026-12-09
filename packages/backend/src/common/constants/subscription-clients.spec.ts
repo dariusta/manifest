@@ -108,7 +108,8 @@ describe('buildAntigravitySubscriptionHeaders', () => {
     const headers = buildAntigravitySubscriptionHeaders('ya29.token');
     expect(headers.Authorization).toBe('Bearer ya29.token');
     expect(headers['User-Agent']).toBe(antigravityUserAgent());
-    expect(headers['User-Agent']).toContain(`antigravity/${ANTIGRAVITY_CLI_VERSION}`);
+    expect(headers['User-Agent']).toContain(`Antigravity/${ANTIGRAVITY_CLI_VERSION}`);
+    expect(headers['User-Agent']).not.toContain('antigravity/');
     expect(headers['X-Goog-Api-Client']).toBe('google-cloud-sdk vscode_cloudshelleditor/0.1');
     expect(JSON.parse(headers['Client-Metadata']!)).toEqual({
       ideType: 'ANTIGRAVITY',

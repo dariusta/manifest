@@ -232,7 +232,8 @@ describe('CodeAssistClientService', () => {
         const headers = init.headers as Record<string, string>;
         expect(headers['Authorization']).toBe('Bearer my-token');
         expect(headers['Content-Type']).toBe('application/json');
-        expect(headers['User-Agent']).toContain('antigravity/');
+        expect(headers['User-Agent']).toContain('Antigravity/');
+        expect(headers['User-Agent']).not.toContain('antigravity/');
         expect(headers['X-Goog-Api-Client']).toBe('google-cloud-sdk vscode_cloudshelleditor/0.1');
         expect(JSON.parse(headers['Client-Metadata'])).toEqual(
           expect.objectContaining({ ideType: 'ANTIGRAVITY', pluginType: 'GEMINI' }),

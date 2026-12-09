@@ -249,7 +249,9 @@ export function antigravityPlatform(_platform = process.platform): string {
 }
 
 export function antigravityUserAgent(platform = process.platform, arch = process.arch): string {
-  return `antigravity/${ANTIGRAVITY_CLI_VERSION} ${platform}/${arch}`;
+  // Matches the documented Antigravity CLI / SDK client tag. Case matters:
+  // the account and SDK surface both use a capital A.
+  return `Antigravity/${ANTIGRAVITY_CLI_VERSION} ${platform}/${arch}`;
 }
 
 export const ANTIGRAVITY_CLIENT_METADATA = {
