@@ -1752,6 +1752,96 @@ describe('ProviderClient', () => {
       expect(sentBody.thinking).toEqual({ type: 'adaptive' });
     });
 
+    it('strips Anthropic thinking, top_k, and stop when messages mode falls back to Meta Muse Spark', async () => {
+      mockFetch.mockResolvedValue(new Response('{}', { status: 200 }));
+      const chatBody = {
+        messages: [{ role: 'user', content: 'hi' }],
+        thinking: { type: 'adaptive' },
+        top_k: 40,
+        stop: ['DONE'],
+      };
+
+      await client.forward({
+        provider: 'meta',
+        apiKey: 'LLM_test',
+        model: 'muse-spark-1.3-contributor',
+        body: { model: 'auto', ...chatBody },
+        resolveChatBody: async () => chatBody,
+        stream: false,
+        apiMode: 'messages',
+      });
+
+      const sentBody = JSON.parse(mockFetch.mock.calls[0][1].body);
+      expect(sentBody).not.toHaveProperty('thinking');
+      expect(sentBody).not.toHaveProperty('top_k');
+      expect(sentBody).not.toHaveProperty('stop');
+    });
+
+    it('strips Anthropic thinking and top_k on messages fallback to strict OpenAI-compatible providers', async () => {
+      for (const provider of ['xai', 'qwen', 'groq', 'mistral']) {
+        mockFetch.mockResolvedValueOnce(new Response('{}', { status: 200 }));
+        const chatBody = {
+          messages: [{ role: 'user', content: 'hi' }],
+          thinking: { type: 'enabled', budget_tokens: 4096 },
+          top_k: 40,
+        };
+
+        await client.forward({
+          provider,
+          apiKey: 'sk-test',
+          model: 'test-model',
+          body: { model: 'auto', ...chatBody },
+          resolveChatBody: async () => chatBody,
+          stream: false,
+          apiMode: 'messages',
+        });
+
+        const sentBody = JSON.parse(mockFetch.mock.calls[mockFetch.mock.calls.length - 1][1].body);
+        expect(sentBody).not.toHaveProperty('thinking');
+        expect(sentBody).not.toHaveProperty('top_k');
+      }
+    });
+
+    it('normalizes Anthropic thinking for DeepSeek/Z.ai dialect endpoints in messages mode', async () => {
+      mockFetch
+        .mockResolvedValueOnce(new Response('{}', { status: 200 }))
+        .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+
+      await client.forward({
+        provider: 'zai',
+        apiKey: 'sk-zai',
+        model: 'glm-5.4',
+        body: { model: 'auto', messages: [{ role: 'user', content: 'hi' }] },
+        resolveChatBody: async () => ({
+          messages: [{ role: 'user', content: 'hi' }],
+          thinking: { type: 'adaptive' },
+          top_k: 40,
+        }),
+        stream: false,
+        apiMode: 'messages',
+      });
+
+      const adaptiveBody = JSON.parse(mockFetch.mock.calls[0][1].body);
+      expect(adaptiveBody).not.toHaveProperty('thinking');
+      expect(adaptiveBody).not.toHaveProperty('top_k');
+
+      await client.forward({
+        provider: 'deepseek',
+        apiKey: 'sk-ds',
+        model: 'deepseek-chat',
+        body: { model: 'auto', messages: [{ role: 'user', content: 'hi' }] },
+        resolveChatBody: async () => ({
+          messages: [{ role: 'user', content: 'hi' }],
+          thinking: { type: 'enabled', budget_tokens: 8192 },
+        }),
+        stream: false,
+        apiMode: 'messages',
+      });
+
+      const enabledBody = JSON.parse(mockFetch.mock.calls[1][1].body);
+      expect(enabledBody.thinking).toEqual({ type: 'enabled' });
+    });
+
     it('forwards Anthropic-Messages inbound to an Anthropic upstream without OpenAI translation (issue #1886)', async () => {
       mockFetch.mockResolvedValue(new Response('{}', { status: 200 }));
 
@@ -6262,6 +6352,51 @@ describe('ProviderClient', () => {
 
       expect(result.isCodeAssist).toBeFalsy();
       expect(result.isGoogle).toBe(true);
+    });
+
+    it('falls back from daily to production CodeAssist host when daily returns 404 or 5xx', async () => {
+      mockFetch
+        .mockResolvedValueOnce(new Response('not found', { status: 404 }))
+        .mockResolvedValueOnce(new Response('{"response":{}}', { status: 200 }));
+
+      const result = await client.forward({
+        provider: 'gemini',
+        apiKey: 'access-token',
+        model: 'gemini-3.8-flash-medium',
+        body,
+        stream: true,
+        authType: 'subscription',
+        providerResource: 'proj-123',
+      });
+
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(mockFetch.mock.calls[0][0]).toBe(
+        'https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse',
+      );
+      expect(mockFetch.mock.calls[1][0]).toBe(
+        'https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse',
+      );
+      expect(result.response.status).toBe(200);
+      expect(result.wireRequestUrl).toBe(
+        'https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse',
+      );
+    });
+
+    it('does not retry production CodeAssist host on 400 or 429', async () => {
+      mockFetch.mockResolvedValueOnce(new Response('rate limited', { status: 429 }));
+
+      const result = await client.forward({
+        provider: 'gemini',
+        apiKey: 'access-token',
+        model: 'gemini-3.8-flash-medium',
+        body,
+        stream: false,
+        authType: 'subscription',
+        providerResource: 'proj-123',
+      });
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(result.response.status).toBe(429);
     });
   });
 });

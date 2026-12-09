@@ -189,6 +189,27 @@ describe('provider-client-converters', () => {
       }
     });
 
+    it('strips thinking, top_k, and stop for Meta Muse Spark models while keeping Llama top_k', () => {
+      const body = {
+        messages: [{ role: 'user', content: 'Hi' }],
+        thinking: { type: 'adaptive' },
+        top_k: 40,
+        stop: ['DONE'],
+        temperature: 0.5,
+      };
+
+      const muse = sanitizeOpenAiBody(body, 'meta', 'muse-spark-1.3-contributor');
+      expect(muse).not.toHaveProperty('thinking');
+      expect(muse).not.toHaveProperty('top_k');
+      expect(muse).not.toHaveProperty('stop');
+      expect(muse).toHaveProperty('temperature', 0.5);
+
+      const llama = sanitizeOpenAiBody(body, 'meta', 'Llama-4-Maverick-17B-128E-Instruct-FP8');
+      expect(llama).not.toHaveProperty('thinking');
+      expect(llama).toHaveProperty('top_k', 40);
+      expect(llama).toHaveProperty('stop', ['DONE']);
+    });
+
     it('should keep thinking params for compatible OpenAI-format providers', () => {
       const body = {
         messages: [{ role: 'user', content: 'Hi' }],

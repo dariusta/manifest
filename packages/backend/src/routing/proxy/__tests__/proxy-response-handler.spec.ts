@@ -939,7 +939,7 @@ describe('proxy-response-handler', () => {
       expect(error.fallback_exhausted).toBe(true);
     });
 
-    it("leads with the provider's own sentence and appends the attempt summary", async () => {
+    it('leads with the attempt summary and appends labeled error reasons', async () => {
       const { error } = await exhausted({
         errorBody: codexBody,
         failedFallbacks: [
@@ -955,9 +955,40 @@ describe('proxy-response-handler', () => {
       });
 
       expect(error.message).toBe(
-        "The 'gpt-5.4-mini' model is not supported when using Codex with a ChatGPT account. " +
-          'Every attempt failed: openai/gpt-5.4-mini 400, xai/grok-4.5 403, ' +
-          'gemini/gemini-3.1-flash-lite 403.',
+        'Every attempt failed: openai/gpt-5.4-mini 400, xai/grok-4.5 403, ' +
+          'gemini/gemini-3.1-flash-lite 403. ' +
+          "openai/gpt-5.4-mini: The 'gpt-5.4-mini' model is not supported when using Codex with a ChatGPT account.",
+      );
+    });
+
+    it('includes specific fallback error messages alongside the primary reason', async () => {
+      const { error } = await exhausted({
+        errorStatus: 429,
+        errorBody: JSON.stringify({ error: { message: 'Rate limit exceeded' } }),
+        failedFallbacks: [
+          {
+            model: 'grok-4.7',
+            provider: 'xai',
+            fallbackIndex: 0,
+            status: 402,
+            errorBody: JSON.stringify({ error: { message: 'Insufficient credits' } }),
+          },
+          {
+            model: 'muse-spark-1.3-contributor',
+            provider: 'meta',
+            fallbackIndex: 1,
+            status: 400,
+            errorBody: JSON.stringify({ error: { message: "Unknown parameter: 'thinking'" } }),
+          },
+        ],
+      });
+
+      expect(error.message).toBe(
+        'Every attempt failed: openai/gpt-5.4-mini 429, xai/grok-4.7 402, ' +
+          'meta/muse-spark-1.3-contributor 400. ' +
+          'openai/gpt-5.4-mini: Rate limit exceeded; ' +
+          'xai/grok-4.7: Insufficient credits; ' +
+          "meta/muse-spark-1.3-contributor: Unknown parameter: 'thinking'.",
       );
     });
 

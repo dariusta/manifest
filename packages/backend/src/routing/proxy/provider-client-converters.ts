@@ -134,6 +134,7 @@ const OPENAI_ONLY_FIELDS = new Set([
 ]);
 
 const OLLAMA_ENDPOINTS = new Set(['ollama', 'ollama-cloud']);
+const META_MUSE_SPARK_RE = /^muse-spark(?:[-_.\d]|$)/i;
 const MISTRAL_TOOL_CALL_ID_REGEX = /^[A-Za-z0-9]{9}$/;
 
 /**
@@ -370,6 +371,8 @@ export function sanitizeOpenAiBody(
   // the general OpenRouter passthrough stays untouched (mnfst/llm-gateway#2464).
   const isOpenRouterNemotron =
     endpointKey === 'openrouter' && NVIDIA_NEMOTRON_FAMILY_RE.test(bareForRegex);
+  const lowerEndpoint = endpointKey.toLowerCase();
+  const isMetaMuseSpark = lowerEndpoint === 'meta' && META_MUSE_SPARK_RE.test(bareForRegex);
 
   const cleaned: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(body)) {
@@ -406,9 +409,14 @@ export function sanitizeOpenAiBody(
       continue;
     }
     if (OPENAI_ONLY_FIELDS.has(key)) continue;
-    // Ollama's OpenAI-compatible endpoint does not accept the Anthropic-style
-    // `thinking` block; other non-passthrough providers are left to Autofix.
-    if (key === 'thinking' && OLLAMA_ENDPOINTS.has(endpointKey.toLowerCase())) continue;
+    // Ollama and Meta's OpenAI-compatible endpoints do not accept the
+    // Anthropic-style `thinking` block.
+    if (key === 'thinking' && (OLLAMA_ENDPOINTS.has(lowerEndpoint) || lowerEndpoint === 'meta')) {
+      continue;
+    }
+    // Meta Muse Spark is a native reasoning model whose Chat Completions API
+    // rejects `top_k` and `stop` with HTTP 400.
+    if (isMetaMuseSpark && (key === 'top_k' || key === 'stop')) continue;
     if (key === 'max_completion_tokens') {
       // Preserve max_completion_tokens for endpoints that require it; otherwise
       // downconvert to max_tokens for OpenAI-compatible providers that only know

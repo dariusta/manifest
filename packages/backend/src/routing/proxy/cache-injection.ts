@@ -7,32 +7,39 @@ const CACHE_CONTROL = { type: 'ephemeral' } as const;
 
 type OpenRouterCacheMode = 'anthropic' | 'message';
 
-function injectCacheControlIntoContent(message: Record<string, unknown>): boolean {
+function withInjectedCacheControl(
+  message: Record<string, unknown>,
+): Record<string, unknown> | null {
   if (typeof message.content === 'string') {
-    message.content = [
-      {
-        type: 'text',
-        text: message.content,
-        cache_control: CACHE_CONTROL,
-      },
-    ];
-    return true;
+    return {
+      ...message,
+      content: [
+        {
+          type: 'text',
+          text: message.content,
+          cache_control: CACHE_CONTROL,
+        },
+      ],
+    };
   }
 
-  if (!Array.isArray(message.content)) return false;
+  if (!Array.isArray(message.content)) return null;
   const blocks = message.content as Array<Record<string, unknown>>;
   for (let i = blocks.length - 1; i >= 0; i--) {
     const block = blocks[i];
     if (!block || typeof block !== 'object' || Array.isArray(block)) continue;
-    block.cache_control = CACHE_CONTROL;
-    return true;
+    const nextBlocks = [...blocks];
+    nextBlocks[i] = { ...block, cache_control: CACHE_CONTROL };
+    return { ...message, content: nextBlocks };
   }
-  return false;
+  return null;
 }
 
 /**
  * Injects cache_control breakpoints into an OpenAI-format body for
  * OpenRouter requests targeting models that require explicit prompt caching.
+ * Clones only the modified message/block/tool so shared fallback chatBody
+ * objects are never mutated across provider hops.
  */
 export function injectOpenRouterCacheControl(
   body: Record<string, unknown>,
@@ -45,7 +52,13 @@ export function injectOpenRouterCacheControl(
     for (let i = messages.length - 1; i >= 0; i--) {
       const msg = messages[i];
       if (msg.role !== 'system' && msg.role !== 'developer' && msg.role !== 'user') continue;
-      if (injectCacheControlIntoContent(msg)) return;
+      const updated = withInjectedCacheControl(msg);
+      if (updated) {
+        const nextMessages = [...messages];
+        nextMessages[i] = updated;
+        body.messages = nextMessages;
+        return;
+      }
     }
     return;
   }
@@ -55,14 +68,22 @@ export function injectOpenRouterCacheControl(
     const msg = messages[i];
     if (msg.role !== 'system' && msg.role !== 'developer') continue;
 
-    injectCacheControlIntoContent(msg);
+    const updated = withInjectedCacheControl(msg);
+    if (updated) {
+      const nextMessages = [...messages];
+      nextMessages[i] = updated;
+      body.messages = nextMessages;
+    }
     break;
   }
 
   // Inject cache_control on the last tool definition
   const tools = body.tools as Array<Record<string, unknown>> | undefined;
   if (tools && tools.length > 0) {
-    tools[tools.length - 1].cache_control = CACHE_CONTROL;
+    const nextTools = [...tools];
+    const lastIdx = nextTools.length - 1;
+    nextTools[lastIdx] = { ...nextTools[lastIdx], cache_control: CACHE_CONTROL };
+    body.tools = nextTools;
   }
 }
 

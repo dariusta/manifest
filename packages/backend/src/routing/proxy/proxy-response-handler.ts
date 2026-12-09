@@ -18,6 +18,7 @@ import {
 import { createSsePayloadParser } from './sse-parser';
 import {
   classifyProviderError,
+  isGenericProviderErrorMessage,
   openAiErrorTypeForStatus,
   parseStructuredProviderError,
   sanitizeProviderError,
@@ -435,9 +436,19 @@ function handleFallbackExhausted(
     ...(apiMode === 'messages' ? { type: 'error' } : {}),
     error: {
       ...primary,
-      message: exhaustedMessage(primary.message as string, [
-        { provider: meta.provider, model: meta.model, status: errorStatus },
-        ...attempted,
+      message: exhaustedMessage([
+        {
+          provider: meta.provider,
+          model: meta.model,
+          status: errorStatus,
+          message: primary.message as string,
+        },
+        ...attempted.map((hop) => ({
+          provider: hop.provider,
+          model: hop.model,
+          status: hop.status,
+          message: typeof hop.message === 'string' ? hop.message : undefined,
+        })),
       ]),
     },
   };
@@ -487,17 +498,43 @@ function attemptedFallbackEntries(
     });
 }
 
+const MAX_EXHAUSTED_DETAIL_CHARS = 180;
+const MAX_EXHAUSTED_MESSAGE_CHARS = 1000;
+
+function trimDetailSentence(message: string): string {
+  const trimmed = message.trim().replace(/[.!?]+$/, '');
+  if (trimmed.length <= MAX_EXHAUSTED_DETAIL_CHARS) return trimmed;
+  return `${trimmed.slice(0, MAX_EXHAUSTED_DETAIL_CHARS - 1).trimEnd()}…`;
+}
+
 /**
- * Lead with the primary provider's own sentence, then list the chain. No count:
- * a patched-then-failed hop is two provider attempts but one entry here.
+ * Lead with the full route-by-route status summary so clients that truncate
+ * error banners still show every attempt and its own HTTP status, then append
+ * labeled error reasons for the primary and any fallback with a specific
+ * upstream message.
  */
 function exhaustedMessage(
-  primaryMessage: string,
-  attempts: Array<{ provider: string; model: string; status: number }>,
+  attempts: Array<{ provider: string; model: string; status: number; message?: string }>,
 ): string {
-  const lead = /[.!?]$/.test(primaryMessage) ? primaryMessage : `${primaryMessage}.`;
   const list = attempts.map((a) => `${a.provider}/${a.model} ${a.status}`).join(', ');
-  return `${lead} Every attempt failed: ${list}.`;
+  const summary = `Every attempt failed: ${list}.`;
+
+  const details: string[] = [];
+  for (let i = 0; i < attempts.length; i++) {
+    const attempt = attempts[i];
+    const msg = attempt.message?.trim();
+    if (!msg) continue;
+    // Always keep the primary's reason; include fallback reasons when they
+    // carry a specific upstream message rather than a generic status stub.
+    if (i > 0 && isGenericProviderErrorMessage(attempt.status, msg)) continue;
+    details.push(`${attempt.provider}/${attempt.model}: ${trimDetailSentence(msg)}`);
+  }
+
+  if (details.length === 0) return summary;
+  const full = `${summary} ${details.join('; ')}.`;
+  return full.length <= MAX_EXHAUSTED_MESSAGE_CHARS
+    ? full
+    : `${full.slice(0, MAX_EXHAUSTED_MESSAGE_CHARS - 1).trimEnd()}…`;
 }
 
 export function recordFallbackFailures(

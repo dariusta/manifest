@@ -1,6 +1,3 @@
-const RATE_LIMIT_COOLDOWN_MAX_MS = 5 * 60_000;
-const RATE_LIMIT_COOLDOWN_DEFAULT_MS = 15_000;
-const MAX_RATE_LIMIT_COOLDOWNS = 2_000;
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -151,7 +148,6 @@ export interface FailedFallback {
 @Injectable()
 export class ProxyFallbackService {
   private readonly logger = new Logger(ProxyFallbackService.name);
-  private readonly rateLimitCooldowns = new Map<string, number>();
   private readonly credentialRejections = new CredentialRejectionCooldown();
 
   constructor(
@@ -300,34 +296,6 @@ export class ProxyFallbackService {
         )) as AuthType;
       }
       const model = normalizeProviderModel(provider, requestedModel);
-      // A route we already know is cooling down must not pay for key selection
-      // or an OAuth unwrap. The local skip still keeps the chain moving.
-      const coolingSkip = this.skipCoolingDownRoute({
-        agentId,
-        provider,
-        model,
-        authType,
-        providerKeyLabel,
-        startProviderAttempt,
-      });
-      if (coolingSkip) {
-        this.logger.debug(
-          `Fallback ${i}: cooling down model=${model} provider=${provider} — not resolving credentials`,
-        );
-        failures.push({
-          model,
-          provider,
-          fallbackIndex: i,
-          status: coolingSkip.response.status,
-          errorBody: await coolingSkip.response.text(),
-          authType,
-          tenantProviderId: null,
-          keyLabel: providerKeyLabel,
-          attempt: coolingSkip.attempt,
-          providerCallStarted: false,
-        });
-        continue;
-      }
       // Same credential resolution as primary (select key + OAuth unwrap).
       const credentials = await resolveRouteCredentials(this.routeCredentialDeps(), {
         agentId,
@@ -628,10 +596,6 @@ export class ProxyFallbackService {
   }
 
   async tryForwardToProvider(opts: ForwardProviderOptions): Promise<ForwardResult> {
-    const cooldown = this.getActiveRateLimitCooldown(opts);
-    if (cooldown) {
-      return this.buildRateLimitCooldownForward(opts, cooldown);
-    }
     const rejectedUntil = this.credentialRejections.rejectedUntil(
       this.credentialRef(opts, opts.apiKey),
     );
@@ -645,7 +609,6 @@ export class ProxyFallbackService {
         opts,
         forward,
       );
-      this.recordRateLimitCooldown(opts, result.response);
       await this.noteCredentialBillingHealth(opts, result.response);
       // Still 401 after any OAuth refresh: the credential is stale (refresh
       // rejected, or the account itself is refused). Skip it until it changes.
@@ -774,19 +737,6 @@ export class ProxyFallbackService {
     try {
       const retried = await forward.retryWireBody(healedBody, attempt);
       if (attempt) attempt.completedAtMs = Date.now();
-      // A healed retry can itself be rate-limited. Record the cooldown so the
-      // next attempt on this route skips it, exactly as tryForwardToProvider
-      // does for a first attempt.
-      this.recordRateLimitCooldownForKey(
-        this.rateLimitCooldownKey({
-          agentId: opts.agentId,
-          authType: opts.authType,
-          provider: opts.provider,
-          providerKeyLabel: opts.providerKeyLabel,
-          model: opts.model,
-        }),
-        retried.response,
-      );
       return await this.bufferNonStreamBody(
         { ...retried, attempt, providerCallStarted: true },
         opts,
@@ -812,60 +762,6 @@ export class ProxyFallbackService {
         isChatGpt: false,
       };
     }
-  }
-
-  /**
-   * A local 429 for a route that is already cooling down, or null when it is
-   * not. Callers use this before credential resolution so a dead route does
-   * not pay for key selection or an OAuth unwrap.
-   */
-  skipCoolingDownRoute(opts: {
-    agentId?: string;
-    provider: string;
-    model: string;
-    authType?: string;
-    providerKeyLabel?: string;
-    tenantProviderId?: string | null;
-    startProviderAttempt?: StartProviderAttempt;
-  }): ForwardResult | null {
-    const expiresAt = this.getActiveRateLimitCooldown(opts as ForwardProviderOptions);
-    if (!expiresAt) return null;
-    return this.buildLocalSkipForward(
-      {
-        provider: opts.provider,
-        model: opts.model,
-        authType: opts.authType,
-        providerKeyLabel: opts.providerKeyLabel,
-        tenantProviderId: opts.tenantProviderId ?? null,
-        startProviderAttempt: opts.startProviderAttempt,
-      } as ForwardProviderOptions,
-      429,
-      `Provider route temporarily cooling down after an upstream 429: ` +
-        `${opts.provider}/${opts.model}`,
-      expiresAt,
-    );
-  }
-
-  private getActiveRateLimitCooldown(opts: ForwardProviderOptions): number | null {
-    const key = this.rateLimitCooldownKey(opts);
-    if (!key) return null;
-    const expiresAt = this.rateLimitCooldowns.get(key);
-    if (!expiresAt) return null;
-    if (expiresAt <= Date.now()) {
-      this.rateLimitCooldowns.delete(key);
-      return null;
-    }
-    return expiresAt;
-  }
-
-  private buildRateLimitCooldownForward(
-    opts: ForwardProviderOptions,
-    expiresAt: number,
-  ): ForwardResult {
-    const message =
-      `Provider route temporarily cooling down after an upstream 429: ` +
-      `${opts.provider}/${opts.model}`;
-    return this.buildLocalSkipForward(opts, 429, message, expiresAt);
   }
 
   private buildCredentialRejectedForward(
@@ -925,73 +821,6 @@ export class ProxyFallbackService {
       model: opts.model,
       secret,
     };
-  }
-
-  private recordRateLimitCooldown(opts: ForwardProviderOptions, response: Response): void {
-    this.recordRateLimitCooldownForKey(this.rateLimitCooldownKey(opts), response);
-  }
-
-  private recordRateLimitCooldownForKey(key: string | null, response: Response): void {
-    if (response.status !== 429 || !key) return;
-    if (this.rateLimitCooldowns.size >= MAX_RATE_LIMIT_COOLDOWNS) {
-      this.evictExpiredRateLimitCooldowns();
-      if (this.rateLimitCooldowns.size >= MAX_RATE_LIMIT_COOLDOWNS) {
-        this.evictOldestRateLimitCooldown();
-      }
-    }
-    const ttlMs = this.parseRetryAfterMs(response.headers.get('retry-after'));
-    this.rateLimitCooldowns.set(key, Date.now() + ttlMs);
-  }
-
-  private evictExpiredRateLimitCooldowns(now = Date.now()): void {
-    for (const [key, expiresAt] of this.rateLimitCooldowns) {
-      if (expiresAt <= now) this.rateLimitCooldowns.delete(key);
-    }
-  }
-
-  private evictOldestRateLimitCooldown(): void {
-    let oldestKey: string | null = null;
-    let oldestExpiresAt = Number.POSITIVE_INFINITY;
-    for (const [key, expiresAt] of this.rateLimitCooldowns) {
-      if (expiresAt >= oldestExpiresAt) continue;
-      oldestKey = key;
-      oldestExpiresAt = expiresAt;
-    }
-    if (oldestKey) this.rateLimitCooldowns.delete(oldestKey);
-  }
-
-  private parseRetryAfterMs(retryAfter: string | null): number {
-    if (!retryAfter) return RATE_LIMIT_COOLDOWN_DEFAULT_MS;
-    const seconds = Number(retryAfter);
-    if (Number.isFinite(seconds) && seconds > 0) {
-      return Math.min(seconds * 1000, RATE_LIMIT_COOLDOWN_MAX_MS);
-    }
-    // HTTP-date form (RFC 9110): honor the provider's stated instant the same
-    // way as the numeric-seconds form — respect the actual delta, capped at
-    // MAX, with no artificial floor. A past or nonsensical date carries no
-    // usable duration, so fall back to the short default.
-    const retryAt = Date.parse(retryAfter);
-    if (Number.isNaN(retryAt)) return RATE_LIMIT_COOLDOWN_DEFAULT_MS;
-    const deltaMs = retryAt - Date.now();
-    if (deltaMs <= 0) return RATE_LIMIT_COOLDOWN_DEFAULT_MS;
-    return Math.min(deltaMs, RATE_LIMIT_COOLDOWN_MAX_MS);
-  }
-
-  private rateLimitCooldownKey(opts: {
-    agentId?: string;
-    authType?: string;
-    provider: string;
-    providerKeyLabel?: string;
-    model: string;
-  }): string | null {
-    if (!opts.agentId || !opts.authType) return null;
-    return [
-      opts.agentId,
-      opts.provider.toLowerCase(),
-      opts.authType,
-      opts.providerKeyLabel ?? '',
-      opts.model.toLowerCase(),
-    ].join('\u0000');
   }
 
   /**
