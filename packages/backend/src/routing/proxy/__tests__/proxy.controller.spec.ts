@@ -265,6 +265,41 @@ describe('ProxyController', () => {
     expect(modelDiscovery.getModelsForAgent).toHaveBeenCalledWith('tenant-1', 'agent-1');
   });
 
+  it('should advertise the default tier window on auto and omit it without a resolvable default route', async () => {
+    (controller as unknown as { tierService?: unknown }).tierService = {
+      getTiers: jest.fn().mockResolvedValue([
+        {
+          tier: 'default',
+          override_route: { provider: 'openai', authType: 'api_key', model: 'gpt-4o' },
+        },
+      ]),
+    };
+    modelDiscovery.getModelsForAgent.mockResolvedValue([
+      makeDiscoveredModel({ id: 'gpt-4o', provider: 'openai', contextWindow: 200000 }),
+    ]);
+
+    const data = openAiModelData(await controller.models(mockRequest({}) as never));
+    expect(data[0]).toEqual({
+      id: 'auto',
+      object: 'model',
+      created: 0,
+      owned_by: 'manifest',
+      context_window: 200000,
+      context_window_source: 'default_route',
+    });
+
+    (controller as unknown as { tierService?: unknown }).tierService = {
+      getTiers: jest.fn().mockResolvedValue([]),
+    };
+    const withoutDefault = openAiModelData(await controller.models(mockRequest({}) as never));
+    expect(withoutDefault[0]).toEqual({
+      id: 'auto',
+      object: 'model',
+      created: 0,
+      owned_by: 'manifest',
+    });
+  });
+
   it('should include authenticated agent models using provider-qualified ids', async () => {
     modelDiscovery.getModelsForAgent.mockResolvedValue([
       makeDiscoveredModel({ id: 'gpt-4o', provider: 'openai', authType: 'api_key' }),

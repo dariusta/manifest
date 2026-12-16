@@ -28,6 +28,9 @@ import { ReasoningContentCache } from './reasoning-content-cache';
 import { ModelDiscoveryService } from '../../model-discovery/model-discovery.service';
 import { ModelsDevSyncService } from '../../database/models-dev-sync.service';
 import { ProviderParamSpecService } from '../routing-core/provider-param-spec.service';
+import { TierService } from '../routing-core/tier.service';
+import { effectiveRoute } from '../routing-core/route-helpers';
+import { DEFAULT_TIER_SLOT } from 'manifest-shared';
 import { resolveModelCapabilityMetadata } from '../../model-discovery/model-capabilities';
 import { classifyCaller } from './caller-classifier';
 import { ObservationReporter } from '../autofix/observation-reporter';
@@ -87,6 +90,8 @@ interface OpenAiModelObject {
   auth_type?: string;
   capabilities?: OpenAiModelCapabilities;
   cost?: OpenAiModelCost;
+  context_window?: number;
+  context_window_source?: 'default_route';
 }
 
 interface OpenAiModelCost {
@@ -172,6 +177,8 @@ export class ProxyController {
     private readonly providerParamSpecs: ProviderParamSpecService,
     private readonly modelsDevSync: ModelsDevSyncService,
     @Optional()
+    private readonly tierService?: TierService,
+    @Optional()
     private readonly recordingConfig?: AgentRecordingConfigService,
     @Optional()
     private readonly attemptRecording?: AttemptRecordingService,
@@ -188,6 +195,36 @@ export class ProxyController {
     return isGenerateContentPath(req.originalUrl) ? toGeminiModelList(list) : list;
   }
 
+  /**
+   * The default tier's resolved-model context window, so clients asking for
+   * `model: auto` can size the prompt against the route most requests take.
+   * Absent when the harness has no resolvable default route (TierService is
+   * optional in tests) or the resolved model has no known window.
+   */
+  private async defaultRouteContextWindow(
+    ctx: IngestionContext,
+  ): Promise<Pick<OpenAiModelObject, 'context_window' | 'context_window_source'>> {
+    try {
+      const tiers = await this.tierService?.getTiers(ctx.agentId);
+      const route = tiers
+        ? effectiveRoute(tiers.find((t) => t.tier === DEFAULT_TIER_SLOT) ?? ({} as never))
+        : null;
+      if (!route) return {};
+      const models = await this.modelDiscovery.getModelsForAgent(ctx.tenantId, ctx.agentId);
+      const match = models.find(
+        (m) =>
+          m.id === route.model &&
+          m.provider === route.provider &&
+          (m.authType ?? 'api_key') === route.authType,
+      );
+      if (match?.contextWindow == null) return {};
+      return { context_window: match.contextWindow, context_window_source: 'default_route' };
+    } catch {
+      // A listing must never fail because the default tier is unreadable.
+      return {};
+    }
+  }
+
   private async openAiModels(
     req: Request & { ingestionContext: IngestionContext },
     capabilities?: string,
@@ -201,14 +238,16 @@ export class ProxyController {
       req.ingestionContext.tenantId,
       req.ingestionContext.agentId,
     );
-    // The synthetic `auto` route never carries metadata — it resolves to a
-    // different concrete model per request, so any claim would be wrong.
+    // The synthetic `auto` route resolves to a different concrete model per
+    // request, so it carries only the default tier's resolved window as
+    // guidance — never a property of `auto` itself.
     const data: OpenAiModelObject[] = [
       {
         id: 'auto',
         object: 'model',
         created: MODEL_CREATED_UNKNOWN,
         owned_by: 'manifest',
+        ...(await this.defaultRouteContextWindow(req.ingestionContext)),
       },
     ];
     const seen = new Set(data.map((model) => model.id));
