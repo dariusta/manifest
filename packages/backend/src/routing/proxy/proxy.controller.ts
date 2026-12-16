@@ -177,11 +177,11 @@ export class ProxyController {
     private readonly providerParamSpecs: ProviderParamSpecService,
     private readonly modelsDevSync: ModelsDevSyncService,
     @Optional()
-    private readonly tierService?: TierService,
-    @Optional()
     private readonly recordingConfig?: AgentRecordingConfigService,
     @Optional()
     private readonly attemptRecording?: AttemptRecordingService,
+    @Optional()
+    private readonly tierService?: TierService,
   ) {}
 
   @Get('models')
