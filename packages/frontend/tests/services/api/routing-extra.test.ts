@@ -467,6 +467,21 @@ describe('routing API client (additional coverage)', () => {
     expect(fetchMock.mock.calls[0][0]).toMatch(/\/api\/v1\/providers\/openai$/);
   });
 
+  it('getConnectionUsages GETs every routing slot that still uses the connection', async () => {
+    const fetchMock = setupFetch({ usages: [] });
+    const out = await routing.getConnectionUsages('custom:a b', 'api_key', 'Work key');
+    expect(fetchMock.mock.calls[0][0]).toContain(
+      '/api/v1/providers/custom%3Aa%20b/usages?authType=api_key&label=Work+key',
+    );
+    expect(out).toEqual({ usages: [] });
+  });
+
+  it('getConnectionUsages omits the query string when no filters are given', async () => {
+    const fetchMock = setupFetch({ usages: [] });
+    await routing.getConnectionUsages('openai');
+    expect(fetchMock.mock.calls[0][0]).toMatch(/\/api\/v1\/providers\/openai\/usages$/);
+  });
+
   it('renameConnection PATCHes the tenant-level key label', async () => {
     const fetchMock = setupFetch({ id: 'p1', label: 'New', priority: 0 });
     await routing.renameConnection('openai', 'Old key', 'New', 'subscription');

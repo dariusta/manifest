@@ -143,6 +143,40 @@ export function disconnectConnection(provider: string, authType?: AuthType, labe
   });
 }
 
+export interface ConnectionUsage {
+  agentId: string;
+  agentName: string;
+  displayName?: string;
+  primaryRoute?: ModelRoute | null;
+  surface: 'tier' | 'specificity' | 'header';
+  /** Slot identifier the routing PATCH endpoints address: tier name,
+   * specificity category, or header-tier id. */
+  slotId: string;
+  /** Human label: tier name, category, or header-tier name. */
+  name: string;
+  model: string;
+  position: string;
+  /** Full slot contents so the modal can rewrite one fallback entry. */
+  overrideRoute: ModelRoute | null;
+  fallbackRoutes: ModelRoute[];
+}
+
+/**
+ * Every routing slot still pointing at this connection. Called after a
+ * disconnect fails with 409 so the blocked-delete modal can show what would
+ * break and offer an in-place swap for each slot.
+ */
+export function getConnectionUsages(provider: string, authType?: AuthType, label?: string) {
+  const params = new URLSearchParams();
+  if (authType) params.set('authType', authType);
+  if (label) params.set('label', label);
+  const qs = params.toString();
+  const base = `/providers/${encodeURIComponent(provider)}/usages`;
+  return fetchJson<{ usages: ConnectionUsage[] }>(qs ? `${base}?${qs}` : base, undefined, {
+    cache: false,
+  });
+}
+
 export function renameConnection(
   provider: string,
   currentLabel: string,

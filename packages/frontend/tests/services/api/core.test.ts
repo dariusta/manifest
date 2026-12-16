@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
+  ApiMutationError,
   fetchJson,
   fetchMutate,
   parseErrorMessage,
@@ -289,6 +290,20 @@ describe('core api helpers', () => {
       const out = await fetchJson<{ v: number }>('/overview');
       expect(out).toEqual({ v: 2 });
       expect(getRes2).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects a failed mutation with ApiMutationError carrying the HTTP status', async () => {
+      const failRes = vi
+        .fn()
+        .mockResolvedValue(makeResponse({ ok: false, status: 409, body: { message: 'in use' } }));
+      vi.stubGlobal('fetch', failRes);
+      const error = await fetchMutate('/providers/openai', { method: 'DELETE' }).catch(
+        (caught) => caught,
+      );
+      expect(error).toBeInstanceOf(ApiMutationError);
+      expect(error).toBeInstanceOf(Error);
+      expect(error.status).toBe(409);
+      expect(error.message).toBe('in use');
     });
 
     it('does NOT invalidate the cache on a failed mutation', async () => {
