@@ -241,6 +241,32 @@ describe('OAuthDetailView', () => {
     expect(screen.queryByPlaceholderText(/localhost:1455/)).toBeNull();
   });
 
+  it('lets a reconnect finish by pasting the callback URL', async () => {
+    // A hosted dashboard has no loopback callback listener, so the manual
+    // callback field has to stay available while an account is reconnecting.
+    mockGetOpenaiOAuthUrl.mockResolvedValue({
+      url: 'https://auth.openai.com/authorize?state=s1',
+    });
+    vi.spyOn(window, 'open').mockReturnValue({ closed: false } as Window);
+    mockSubmitOpenaiOAuthCallback.mockResolvedValue({ ok: true });
+    const keys = [makeKey({ id: 'k1', label: 'Work' })];
+    const { onUpdate } = renderView({ connected: true, activeKeys: keys });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again for Work' }));
+
+    const input = await screen.findByPlaceholderText(/localhost:1455/);
+    fireEvent.input(input, {
+      target: { value: 'http://localhost:1455/auth/callback?code=c1&state=s1' },
+    });
+    fireEvent.click(screen.getByText('Connect'));
+
+    await waitFor(() => expect(mockSubmitOpenaiOAuthCallback).toHaveBeenCalledWith('c1', 's1'));
+    await waitFor(() =>
+      expect(mockToastSuccess).toHaveBeenCalledWith('OpenAI account reconnected'),
+    );
+    expect(onUpdate).toHaveBeenCalled();
+  });
+
   it('keeps the account list when a reconnect start fails', async () => {
     mockGetOpenaiOAuthUrl.mockRejectedValue(new Error('network'));
     const keys = [makeKey({ id: 'k1', label: 'Work' }), makeKey({ id: 'k2', label: 'Personal' })];

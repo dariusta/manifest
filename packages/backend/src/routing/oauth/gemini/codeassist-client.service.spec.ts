@@ -399,14 +399,29 @@ describe('CodeAssistClientService', () => {
       expect(callLoad.mock.calls[1][0]).not.toHaveProperty('cloudaicompanionProject');
     });
 
-    it('treats a 404 as inconclusive: the login was not rejected', async () => {
+    it('reports a 404 as inconclusive: the login was not rejected', async () => {
       const callLoad = jest
         .fn()
         .mockRejectedValue(new Error('Cloud Code :loadCodeAssist failed (404)'));
       await expect(CodeAssistAccountProbe.check(callLoad, 'proj-gone')).resolves.toEqual({
-        ok: true,
-        projectId: 'proj-gone',
+        ok: false,
+        httpStatus: 404,
+        message: 'Could not verify the Google Cloud Code account.',
       });
+    });
+
+    it('keeps the HTTP status when the error body cannot be read', async () => {
+      fetchMock.mockResolvedValue({
+        ok: false,
+        status: 401,
+        text: async () => {
+          throw new Error('stream closed');
+        },
+      } as unknown as Response);
+
+      await expect(svc.loadAccount('access-token', { metadata: {} })).rejects.toThrow(
+        'Cloud Code :loadCodeAssist failed (401)',
+      );
     });
 
     it('reports a missing tier as a dead subscription', async () => {

@@ -87,14 +87,13 @@ export class CodeAssistAccountProbe {
       }
     } catch (error) {
       const match = error instanceof Error && /failed \((\d{3})\)/.exec(error.message);
-      const httpStatus = match ? Number(match[1]) : null;
-      // A 404 means "no account record here", which is how the daily endpoint
-      // answers for healthy accounts. It is not a rejected login, so it must
-      // not put the account in the needs-attention banner.
-      if (httpStatus === 404) return { ok: true, projectId: stored ?? null };
+      // Inconclusive, not a rejected login: a 404 means "no account record
+      // here" (how the daily endpoint answers healthy accounts), and 5xx or a
+      // timeout says nothing about the login. Only 401/403 reach the caller as
+      // a sign-in failure.
       return {
         ok: false,
-        httpStatus,
+        httpStatus: match ? Number(match[1]) : null,
         message: 'Could not verify the Google Cloud Code account.',
       };
     }
@@ -283,7 +282,8 @@ export class CodeAssistClientService {
       body: JSON.stringify(body),
     });
     if (!response.ok) {
-      const text = await response.text();
+      // An unreadable body must not hide the status: the health check reads it.
+      const text = await response.text().catch(() => '');
       this.logger.error(`${label} failed (${response.status}): ${scrubSecrets(text)}`);
       throw new Error(`${label} failed (${response.status})`);
     }

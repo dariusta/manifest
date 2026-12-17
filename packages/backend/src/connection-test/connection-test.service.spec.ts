@@ -505,8 +505,10 @@ describe('ConnectionTestService', () => {
 
     const result = await service.test('tenant-1', 'tp-1');
 
-    expect(result.status).not.toBe('failed');
-    expect(result.status).not.toBe('needs_reconnect');
+    expect(result.status).toBe('ok');
+    // Inconclusive, not confirmed: the wording must not claim Cloud Code
+    // recognised an account it has no record of.
+    expect(result.message).not.toContain('recognises');
   });
 
   it('reports needs_reconnect when the Gemini identity probe is unauthorized', async () => {
