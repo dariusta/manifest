@@ -9,7 +9,7 @@ vi.mock('../../src/services/connection-test-store.js', () => ({
 }));
 
 describe('ReconnectAccountButton', () => {
-  it('updates the caption when the account health changes while mounted', () => {
+  it('reads "Sign in again" whether or not the account currently needs it', () => {
     const [connectionId, setConnectionId] = createSignal('ok');
     render(() => (
       <ReconnectAccountButton
@@ -19,23 +19,28 @@ describe('ReconnectAccountButton', () => {
         onReconnect={vi.fn()}
       />
     ));
-    expect(screen.getByRole('button', { name: 'Replace account Work' })).not.toBeNull();
+    expect(screen.getByRole('button', { name: 'Sign in again for Work' })).not.toBeNull();
     setConnectionId('needs-it');
     expect(screen.getByRole('button', { name: 'Sign in again for Work' })).not.toBeNull();
   });
 
-  it('renders a Replace action even when the connection never needed a reconnect', () => {
+  it('is shown even when the connection never needed a reconnect', () => {
     render(() => (
       <ReconnectAccountButton connectionId="ok" label="Work" always onReconnect={vi.fn()} />
     ));
-    expect(screen.getByRole('button', { name: 'Replace account Work' })).not.toBeNull();
+    expect(screen.getByRole('button', { name: 'Sign in again for Work' })).not.toBeNull();
   });
 
-  it('reads "Sign in again" after a test says the account must sign in again', () => {
+  it('is shown after a test says the account must sign in again', () => {
     render(() => (
-      <ReconnectAccountButton connectionId="needs-it" label="Work" always onReconnect={vi.fn()} />
+      <ReconnectAccountButton connectionId="needs-it" label="Work" onReconnect={vi.fn()} />
     ));
     expect(screen.getByRole('button', { name: 'Sign in again for Work' })).not.toBeNull();
+  });
+
+  it('is hidden for a healthy account when the view does not opt in', () => {
+    render(() => <ReconnectAccountButton connectionId="ok" label="Work" onReconnect={vi.fn()} />);
+    expect(screen.queryByRole('button')).toBeNull();
   });
 
   it('highlights the account the attention banner sent the user to fix', () => {
@@ -48,11 +53,12 @@ describe('ReconnectAccountButton', () => {
         onReconnect={vi.fn()}
       />
     ));
-    const button = screen.getByRole('button', { name: 'Sign in again for Work' });
-    expect(button.className).toContain('btn--primary');
+    expect(screen.getByRole('button', { name: 'Sign in again for Work' }).className).toContain(
+      'btn--primary',
+    );
   });
 
-  it('leaves other accounts as a plain Replace action', () => {
+  it('leaves other accounts unhighlighted', () => {
     render(() => (
       <ReconnectAccountButton
         connectionId="ok"
@@ -62,7 +68,9 @@ describe('ReconnectAccountButton', () => {
         onReconnect={vi.fn()}
       />
     ));
-    expect(screen.getByRole('button', { name: 'Replace account Personal' })).not.toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Sign in again for Personal' }).className,
+    ).not.toContain('btn--primary');
   });
 
   it('disables the button while the parent view is busy', () => {

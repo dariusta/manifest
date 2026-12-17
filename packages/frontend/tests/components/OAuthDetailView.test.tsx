@@ -198,7 +198,9 @@ describe('OAuthDetailView', () => {
     expect(screen.getByText('Work account')).toBeDefined();
     expect(screen.getByText('Personal account')).toBeDefined();
     expect(screen.getByRole('button', { name: 'Sign in again for Work account' })).toBeDefined();
-    expect(screen.getByRole('button', { name: 'Replace account Personal account' })).toBeDefined();
+    expect(
+      screen.getByRole('button', { name: 'Sign in again for Personal account' }),
+    ).toBeDefined();
   });
 
   it('reconnects the named account instead of adding another', async () => {

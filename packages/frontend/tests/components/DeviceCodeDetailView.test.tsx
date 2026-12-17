@@ -251,7 +251,7 @@ describe('DeviceCodeDetailView — multi-key', () => {
     expect(screen.getByText('Work')).toBeDefined();
     expect(screen.getByText('Personal')).toBeDefined();
     expect(screen.getByRole('button', { name: 'Sign in again for Work' })).toBeDefined();
-    expect(screen.getByRole('button', { name: 'Replace account Personal' })).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Sign in again for Personal' })).toBeDefined();
   });
 
   it('reconnects the named MiniMax account in its stored region', async () => {
@@ -323,7 +323,11 @@ describe('DeviceCodeDetailView — multi-key', () => {
     let resolveStart: (value: unknown) => void = () => {};
     const api = await import('../../src/services/api.js');
     const startMinimaxOAuth = api.startMinimaxOAuth as ReturnType<typeof vi.fn>;
-    startMinimaxOAuth.mockReturnValue(new Promise((resolve) => { resolveStart = resolve; }));
+    startMinimaxOAuth.mockReturnValue(
+      new Promise((resolve) => {
+        resolveStart = resolve;
+      }),
+    );
     const close = vi.fn();
     vi.spyOn(window, 'open').mockReturnValue({
       closed: false,

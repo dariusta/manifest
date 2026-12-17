@@ -383,7 +383,10 @@ describe('CodeAssistClientService', () => {
       });
     });
 
-    it('retries without the project after a stale-project 404', async () => {
+    it('asks for a new sign-in when Cloud Code hands back a different project', async () => {
+      // Inference keeps sending the stored project, so reporting healthy here
+      // would hide a broken route. A re-sign-in re-runs onboarding and stores
+      // the project Cloud Code now returns.
       const callLoad = jest
         .fn()
         .mockRejectedValueOnce(new Error('Cloud Code :loadCodeAssist failed (404)'))
@@ -392,11 +395,27 @@ describe('CodeAssistClientService', () => {
           cloudaicompanionProject: 'proj-fresh',
         });
       await expect(CodeAssistAccountProbe.check(callLoad, 'proj-stale')).resolves.toEqual({
-        ok: true,
-        projectId: 'proj-fresh',
+        ok: false,
+        signInRequired: true,
+        httpStatus: null,
+        message: "This account's Cloud Code project changed. Sign in again to relink it.",
       });
       expect(callLoad).toHaveBeenCalledTimes(2);
       expect(callLoad.mock.calls[1][0]).not.toHaveProperty('cloudaicompanionProject');
+    });
+
+    it('stays healthy when the project comes back unchanged after a 404', async () => {
+      const callLoad = jest
+        .fn()
+        .mockRejectedValueOnce(new Error('Cloud Code :loadCodeAssist failed (404)'))
+        .mockResolvedValueOnce({
+          currentTier: { id: 'standard-tier' },
+          cloudaicompanionProject: 'proj-live',
+        });
+      await expect(CodeAssistAccountProbe.check(callLoad, 'proj-live')).resolves.toEqual({
+        ok: true,
+        projectId: 'proj-live',
+      });
     });
 
     it('reports a 404 as inconclusive: the login was not rejected', async () => {

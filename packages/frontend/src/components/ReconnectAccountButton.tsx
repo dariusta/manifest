@@ -33,8 +33,6 @@ export const ReconnectAccountButton: Component<Props> = (props) => {
     connectionTestResult(props.connectionId)?.status === 'needs_reconnect';
   const visible = () => props.always || needsReconnect();
   const isRelinkTarget = () => props.relinkLabel !== undefined && props.relinkLabel === props.label;
-  const needsAttention = () => needsReconnect() || isRelinkTarget();
-  const caption = () => (needsAttention() ? 'Sign in again' : 'Replace');
   return (
     <Show when={visible()}>
       <button
@@ -42,13 +40,11 @@ export const ReconnectAccountButton: Component<Props> = (props) => {
         class={isRelinkTarget() ? 'btn btn--primary btn--sm' : 'btn btn--outline btn--sm'}
         style="flex-shrink: 0;"
         disabled={props.busy}
-        aria-label={
-          needsAttention() ? `Sign in again for ${props.label}` : `Replace account ${props.label}`
-        }
+        aria-label={`Sign in again for ${props.label}`}
         title="Updates the saved login for this account. Harnesses using it keep working — nothing is deleted or added."
         onClick={() => props.onReconnect(props.label)}
       >
-        {caption()}
+        Sign in again
       </button>
     </Show>
   );

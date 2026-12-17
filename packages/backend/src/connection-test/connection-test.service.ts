@@ -196,7 +196,7 @@ export class ConnectionTestService {
           http_status: null,
         });
       }
-      if (probe.httpStatus === 401 || probe.httpStatus === 403) {
+      if (probe.httpStatus === 401 || probe.httpStatus === 403 || probe.signInRequired) {
         return done('needs_reconnect', 'Sign in again to relink this subscription.', {
           http_status: probe.httpStatus,
         });

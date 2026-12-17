@@ -506,28 +506,51 @@ describe('ConnectionTestService', () => {
     const result = await service.test('tenant-1', 'tp-1');
 
     expect(result.status).toBe('ok');
+    expect(result.http_status).toBe(404);
     // Inconclusive, not confirmed: the wording must not claim Cloud Code
     // recognised an account it has no record of.
     expect(result.message).not.toContain('recognises');
   });
 
-  it('reports needs_reconnect when the Gemini identity probe is unauthorized', async () => {
+  it.each([401, 403])(
+    'reports needs_reconnect when the Google check is rejected with %i',
+    async (httpStatus) => {
+      const blob = JSON.stringify({ t: 'access', r: 'refresh', e: 0, u: 'codeassist-project-9' });
+      const { service } = harness({
+        connections: [
+          connection({
+            provider: 'gemini',
+            auth_type: 'subscription',
+            label: 'vc pro 3',
+            cached_models: [model({ id: 'gemini-flash', provider: 'gemini' })],
+          }),
+        ],
+        credential: jest.fn().mockResolvedValue(blob),
+        unwrapToken: jest.fn().mockResolvedValue('stale-access-token'),
+        probeAccount: jest.fn().mockResolvedValue({
+          ok: false,
+          httpStatus,
+          message: `Cloud Code :loadCodeAssist failed (${httpStatus})`,
+        }),
+      });
+
+      const result = await service.test('tenant-1', 'tp-1');
+
+      expect(result).toMatchObject({ status: 'needs_reconnect', http_status: httpStatus });
+    },
+  );
+
+  it('reports needs_reconnect when Cloud Code asks for onboarding to run again', async () => {
     const blob = JSON.stringify({ t: 'access', r: 'refresh', e: 0, u: 'codeassist-project-9' });
     const { service } = harness({
-      connections: [
-        connection({
-          provider: 'gemini',
-          auth_type: 'subscription',
-          label: 'vc pro 3',
-          cached_models: [model({ id: 'gemini-flash', provider: 'gemini' })],
-        }),
-      ],
+      connections: [connection({ provider: 'gemini', auth_type: 'subscription' })],
       credential: jest.fn().mockResolvedValue(blob),
-      unwrapToken: jest.fn().mockResolvedValue('stale-access-token'),
+      unwrapToken: jest.fn().mockResolvedValue('fresh-access-token'),
       probeAccount: jest.fn().mockResolvedValue({
         ok: false,
-        httpStatus: 401,
-        message: 'Cloud Code :loadCodeAssist failed (401)',
+        signInRequired: true,
+        httpStatus: null,
+        message: "This account's Cloud Code project changed. Sign in again to relink it.",
       }),
     });
 

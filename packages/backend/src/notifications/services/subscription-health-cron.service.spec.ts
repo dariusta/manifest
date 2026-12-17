@@ -144,28 +144,36 @@ describe('SubscriptionHealthCronService', () => {
     }
   });
 
-  it('stays silent and resets the streak on quota, rate limits, and hiccups', async () => {
+  it('stays silent on quota, rate limits, and hiccups and resets the streak', async () => {
+    const rejected = {
+      status: 'needs_reconnect',
+      message: 'Stored credential could not be refreshed.',
+      http_status: null,
+    };
+    mockFind.mockResolvedValue([connection()]);
+    // Two rejected logins in a row build a streak of two.
+    mockTest.mockResolvedValue(rejected);
+    await service.checkSubscriptionHealth();
+    await service.checkSubscriptionHealth();
+    expect(mockSendHealthAlert.mock.calls[1][1].consecutiveFailures).toBe(2);
+
     for (const message of [
       'The usage limit has been reached',
       'Weekly/Monthly Limit Exhausted. Resets soon.',
       'Rate limit exceeded, retry in 30s.',
       'Provider did not respond within 20s.',
     ]) {
-      jest.clearAllMocks();
-      mockFind.mockResolvedValue([connection()]);
       mockTest.mockResolvedValue({ status: 'failed', message, http_status: null });
       await expect(service.checkSubscriptionHealth()).resolves.toBe(0);
-      expect(mockSendHealthAlert).not.toHaveBeenCalled();
-      expect(mockInsertLog).not.toHaveBeenCalled();
+      expect(mockSendHealthAlert).toHaveBeenCalledTimes(2);
+      expect(mockInsertLog).toHaveBeenCalledTimes(2);
     }
-    // One rejected login after noise starts a fresh streak at 1.
-    mockTest.mockResolvedValue({
-      status: 'needs_reconnect',
-      message: 'Stored credential could not be refreshed.',
-      http_status: null,
-    });
+
+    // The next rejected login starts a fresh streak at 1, so the noise above
+    // really did reset it.
+    mockTest.mockResolvedValue(rejected);
     await expect(service.checkSubscriptionHealth()).resolves.toBe(1);
-    expect(mockSendHealthAlert.mock.calls[0][1].consecutiveFailures).toBe(1);
+    expect(mockSendHealthAlert.mock.calls[2][1].consecutiveFailures).toBe(1);
   });
 
   it('tracks consecutive failures across runs', async () => {
@@ -199,7 +207,7 @@ describe('SubscriptionHealthCronService', () => {
     expect(mockSendHealthAlert).not.toHaveBeenCalled();
   });
 
-  it('runs a post-boot sweep shortly after startup and still sweeps daily', async () => {
+  it('runs a post-boot sweep shortly after startup', async () => {
     jest.useFakeTimers();
     try {
       mockFind.mockResolvedValue([connection()]);

@@ -32,9 +32,10 @@ import { NotificationLogService, formatNotificationTimestamp } from './notificat
  * Only `subscription` auth-type connections are checked — API-key (BYOK)
  * rows have no relink action, so alerting on them would just be noise.
  *
- * Only attention-worthy results alert: a dead credential (`needs_reconnect`)
- * or a dead subscription. Usage limits, rate limits, and provider hiccups
- * are recorded in the dashboard snapshot but never emailed.
+ * Only a rejected login alerts (`needs_reconnect`: a missing credential, a
+ * refresh the provider refused, or a 401/403). Usage limits, rate limits,
+ * and provider hiccups are recorded in the dashboard snapshot but never
+ * emailed.
  */
 @Injectable()
 export class SubscriptionHealthCronService implements OnApplicationBootstrap, OnModuleDestroy {

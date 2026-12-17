@@ -56,6 +56,8 @@ export interface AccountProbeFailed {
   ok: false;
   httpStatus: number | null;
   message: string;
+  /** The login itself works, but the account must be signed in again to repair it. */
+  signInRequired?: boolean;
 }
 
 /**
@@ -76,6 +78,9 @@ export class CodeAssistAccountProbe {
           : { metadata: CLIENT_METADATA },
       );
     const stored = storedProjectId?.trim();
+    // Set when Cloud Code rejected the stored project and the account had to
+    // be looked up without it.
+    let storedRejected = false;
     let loaded: LoadCodeAssistResponse;
     try {
       try {
@@ -83,6 +88,7 @@ export class CodeAssistAccountProbe {
       } catch (error) {
         if (!stored || !(error instanceof Error) || !error.message.includes('failed (404)'))
           throw error;
+        storedRejected = true;
         loaded = await attempt();
       }
     } catch (error) {
@@ -99,7 +105,21 @@ export class CodeAssistAccountProbe {
     }
     const project = loaded.cloudaicompanionProject ?? null;
     const tier = loaded.paidTier?.id ?? loaded.currentTier?.id;
-    if (tier) return { ok: true, projectId: project };
+    if (tier) {
+      // Inference keeps sending the stored project. When Cloud Code now answers
+      // with a different one the route stays broken until onboarding runs
+      // again, and a re-sign-in is what runs it. Reporting healthy here would
+      // hide that.
+      if (storedRejected && project && project !== stored) {
+        return {
+          ok: false,
+          signInRequired: true,
+          httpStatus: null,
+          message: "This account's Cloud Code project changed. Sign in again to relink it.",
+        };
+      }
+      return { ok: true, projectId: project };
+    }
     // Token is valid but Cloud Code records no tier for this account:
     // the subscription has stopped working until the user signs in again.
     return {
