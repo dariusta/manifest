@@ -39,6 +39,8 @@ interface Props {
   addKeyOpen?: Accessor<boolean>;
   setAddKeyOpen?: Setter<boolean>;
   activeKeys?: Accessor<RoutingProvider[]>;
+  /** Account the needs-attention banner sent here to fix (additive, optional). */
+  relinkLabel?: string | null;
 }
 
 const MAX_LABEL_LENGTH = 50;
@@ -556,6 +558,18 @@ const DeviceCodeDetailView: Component<Props> = (props) => {
         <Show when={isMultiKey()}>
           <div class="provider-detail__field">
             <label class="provider-detail__label">Accounts</label>
+            <Show when={props.relinkLabel}>
+              <p class="provider-detail__hint">
+                “{props.relinkLabel}” needs to be signed in again. Use its Sign in again button
+                below — the account stays in place.
+              </p>
+            </Show>
+            <Show when={!props.relinkLabel}>
+              <p class="provider-detail__hint">
+                Signing in again updates that account's saved login — harnesses using it keep
+                working.
+              </p>
+            </Show>
             <ul
               role="list"
               aria-label={`Accounts for ${props.provDef.name}`}
@@ -587,6 +601,7 @@ const DeviceCodeDetailView: Component<Props> = (props) => {
                             label={k.label}
                             busy={props.busy()}
                             always
+                            relinkLabel={props.relinkLabel ?? undefined}
                             onReconnect={(label) => void handleStart({ label, region: k.region })}
                           />
                           <button
@@ -672,6 +687,24 @@ const DeviceCodeDetailView: Component<Props> = (props) => {
               Connected via {props.provDef.subscriptionLabel ?? 'subscription'}
             </span>
           </div>
+          <Show when={props.activeKeys?.()?.[0]}>
+            {(key) => (
+              <div class="provider-detail__field">
+                <p class="provider-detail__hint">
+                  Signing in again updates this account's saved login — harnesses using it keep
+                  working.
+                </p>
+                <ReconnectAccountButton
+                  connectionId={key().id}
+                  label={key().label}
+                  busy={props.busy()}
+                  always
+                  relinkLabel={props.relinkLabel ?? undefined}
+                  onReconnect={(label) => void handleStart({ label, region: key().region })}
+                />
+              </div>
+            )}
+          </Show>
           <button
             class="btn btn--outline provider-detail__action provider-detail__disconnect"
             disabled={props.busy()}

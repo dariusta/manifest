@@ -23,6 +23,8 @@ export interface ProviderSelectContentProps {
   customProviderPrefill?: CustomProviderPrefill | null;
   providerDeepLink?: ProviderDeepLink | null;
   initialTab?: 'subscription' | 'api_key' | 'local';
+  /** Account the "needs attention" banner sent the user here to fix. */
+  relinkLabel?: string | null;
   onUpdate: () => void | Promise<void>;
   onPollProviders?: () => void | Promise<void>;
   onClose?: () => void;
@@ -364,6 +366,7 @@ const ProviderSelectContent: Component<ProviderSelectContentProps> = (props) => 
             onPollProviders={props.onPollProviders}
             onClose={closeHandler()}
             initialAddKey={addKeyIntent()}
+            relinkLabel={props.relinkLabel ?? deepLink?.accountLabel}
           />
         </div>
       </Show>

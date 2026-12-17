@@ -39,6 +39,8 @@ interface Props {
   addKeyOpen?: Accessor<boolean>;
   setAddKeyOpen?: Setter<boolean>;
   activeKeys?: Accessor<RoutingProvider[]>;
+  /** Account the "needs attention" banner sent here to fix (additive, optional). */
+  relinkLabel?: string | null;
 }
 
 const MAX_LABEL_LENGTH = 50;
@@ -281,6 +283,18 @@ const AnthropicOAuthDetailView: Component<Props> = (props) => {
         <Show when={hasAccountRows()}>
           <div class="provider-detail__field">
             <label class="provider-detail__label">Accounts</label>
+            <Show when={props.relinkLabel}>
+              <p class="provider-detail__hint">
+                “{props.relinkLabel}” needs to be signed in again. Use its Sign in again button
+                below — the account stays in place.
+              </p>
+            </Show>
+            <Show when={!props.relinkLabel}>
+              <p class="provider-detail__hint">
+                Signing in again updates that account's saved login — harnesses using it keep
+                working.
+              </p>
+            </Show>
             <ul
               class="anthropic-account-list"
               role="list"
@@ -338,6 +352,7 @@ const AnthropicOAuthDetailView: Component<Props> = (props) => {
                               label={k.label}
                               busy={props.busy()}
                               always
+                              relinkLabel={props.relinkLabel ?? undefined}
                               onReconnect={(label) => void handleSignIn(label)}
                             />
                             <button

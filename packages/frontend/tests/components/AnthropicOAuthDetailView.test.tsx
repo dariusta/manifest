@@ -462,8 +462,8 @@ describe('AnthropicOAuthDetailView — multi-key', () => {
     expect(screen.getByText('Accounts')).toBeDefined();
     expect(screen.getByText('Work')).toBeDefined();
     expect(screen.getByText('Personal')).toBeDefined();
-    expect(screen.getByRole('button', { name: 'Reconnect account Work' })).toBeDefined();
-    expect(screen.queryByRole('button', { name: 'Reconnect account Personal' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Sign in again for Work' })).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Replace account Personal' })).toBeDefined();
   });
 
   it('reconnects the named account instead of starting a new sign-in', async () => {
@@ -476,7 +476,7 @@ describe('AnthropicOAuthDetailView — multi-key', () => {
     const keys = [makeKey({ id: 'k1', label: 'Work' }), makeKey({ id: 'k2', label: 'Personal' })];
     const { onUpdate } = renderMultiKeyView(keys);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reconnect account Work' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again for Work' }));
 
     await waitFor(() =>
       expect(mockStartAnthropicOAuth).toHaveBeenCalledWith('test-agent', 'Work'),
@@ -497,7 +497,7 @@ describe('AnthropicOAuthDetailView — multi-key', () => {
     const keys = [makeKey({ id: 'k1', label: 'Work' }), makeKey({ id: 'k2', label: 'Personal' })];
     renderMultiKeyView(keys);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reconnect account Work' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again for Work' }));
 
     await waitFor(() => expect(close).toHaveBeenCalled());
     expect(screen.getByText('Accounts')).toBeDefined();

@@ -58,6 +58,8 @@ interface Props {
   addKeyOpen?: Accessor<boolean>;
   setAddKeyOpen?: Setter<boolean>;
   activeKeys?: Accessor<RoutingProvider[]>;
+  /** Account the "needs attention" banner sent the user here to fix. */
+  relinkLabel?: string | null;
 }
 
 const OAuthDetailView: Component<Props> = (props) => {
@@ -427,6 +429,18 @@ const OAuthDetailView: Component<Props> = (props) => {
         <Show when={isMultiKey()}>
           <div class="provider-detail__field">
             <label class="provider-detail__label">Accounts</label>
+            <Show when={props.relinkLabel}>
+              <p class="provider-detail__hint">
+                “{props.relinkLabel}” needs to be signed in again. Use its Sign in again button
+                below — the account stays in place.
+              </p>
+            </Show>
+            <Show when={!props.relinkLabel}>
+              <p class="provider-detail__hint">
+                Signing in again updates that account's saved login — harnesses using it keep
+                working.
+              </p>
+            </Show>
             <ul
               role="list"
               aria-label={`OAuth accounts for ${props.provDef.name}`}
@@ -458,6 +472,7 @@ const OAuthDetailView: Component<Props> = (props) => {
                             label={k.label}
                             busy={props.busy()}
                             always
+                            relinkLabel={props.relinkLabel ?? undefined}
                             onReconnect={(label) => void handleOAuthLogin(label)}
                           />
                           <button
@@ -549,6 +564,24 @@ const OAuthDetailView: Component<Props> = (props) => {
               Connected via {props.provDef.subscriptionLabel ?? 'subscription'}
             </span>
           </div>
+          <Show when={props.activeKeys?.()?.[0]}>
+            {(key) => (
+              <div class="provider-detail__field">
+                <p class="provider-detail__hint">
+                  Signing in again updates this account's saved login — harnesses using it keep
+                  working.
+                </p>
+                <ReconnectAccountButton
+                  connectionId={key().id}
+                  label={key().label}
+                  busy={props.busy()}
+                  always
+                  relinkLabel={props.relinkLabel ?? undefined}
+                  onReconnect={(label) => void handleOAuthLogin(label)}
+                />
+              </div>
+            )}
+          </Show>
           <div class="provider-detail__footer">
             <button
               class="btn btn--outline provider-detail__disconnect"

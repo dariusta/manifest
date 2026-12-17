@@ -43,6 +43,8 @@ export interface ProviderDetailViewProps {
   onPollProviders?: () => void | Promise<void>;
   onClose: () => void;
   initialAddKey?: boolean;
+  /** Account the "needs attention" banner sent the user here to fix. */
+  relinkLabel?: string | null;
 }
 
 const ProviderDetailView: Component<ProviderDetailViewProps> = (props) => {
@@ -425,6 +427,7 @@ const ProviderDetailView: Component<ProviderDetailViewProps> = (props) => {
           addKeyOpen={addKeyOpen}
           setAddKeyOpen={setAddKeyOpen}
           activeKeys={activeKeys}
+          relinkLabel={props.relinkLabel}
         />
       </Show>
 
@@ -444,6 +447,7 @@ const ProviderDetailView: Component<ProviderDetailViewProps> = (props) => {
           addKeyOpen={addKeyOpen}
           setAddKeyOpen={setAddKeyOpen}
           activeKeys={activeKeys}
+          relinkLabel={props.relinkLabel}
         />
       </Show>
 
@@ -463,6 +467,7 @@ const ProviderDetailView: Component<ProviderDetailViewProps> = (props) => {
           addKeyOpen={addKeyOpen}
           setAddKeyOpen={setAddKeyOpen}
           activeKeys={activeKeys}
+          relinkLabel={props.relinkLabel}
         />
       </Show>
 

@@ -197,8 +197,8 @@ describe('OAuthDetailView', () => {
     expect(screen.getByText('Accounts')).toBeDefined();
     expect(screen.getByText('Work account')).toBeDefined();
     expect(screen.getByText('Personal account')).toBeDefined();
-    expect(screen.getByRole('button', { name: 'Reconnect account Work account' })).toBeDefined();
-    expect(screen.queryByRole('button', { name: 'Reconnect account Personal account' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Sign in again for Work account' })).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Replace account Personal account' })).toBeDefined();
   });
 
   it('reconnects the named account instead of adding another', async () => {
@@ -209,7 +209,7 @@ describe('OAuthDetailView', () => {
     const keys = [makeKey({ id: 'k1', label: 'Work' }), makeKey({ id: 'k2', label: 'Personal' })];
     const { onUpdate } = renderView({ connected: true, activeKeys: keys });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reconnect account Work' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again for Work' }));
 
     await waitFor(() =>
       expect(mockGetOpenaiOAuthUrl).toHaveBeenCalledWith('test-agent', { label: 'Work' }),
@@ -232,7 +232,7 @@ describe('OAuthDetailView', () => {
     const keys = [makeKey({ id: 'k1', label: 'Work' }), makeKey({ id: 'k2', label: 'Personal' })];
     renderView({ connected: true, activeKeys: keys });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reconnect account Work' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again for Work' }));
 
     await waitFor(() => {
       expect(mockToastError).toHaveBeenCalledWith(expect.stringMatching(/Popup was blocked/));
@@ -246,7 +246,7 @@ describe('OAuthDetailView', () => {
     const keys = [makeKey({ id: 'k1', label: 'Work' }), makeKey({ id: 'k2', label: 'Personal' })];
     renderView({ connected: true, activeKeys: keys });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reconnect account Work' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again for Work' }));
 
     await waitFor(() => expect(mockGetOpenaiOAuthUrl).toHaveBeenCalled());
     expect(screen.getByText('Accounts')).toBeDefined();

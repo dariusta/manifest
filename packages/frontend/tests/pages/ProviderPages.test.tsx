@@ -171,7 +171,10 @@ import Byok from '../../src/pages/providers/Byok';
 import LocalProviders from '../../src/pages/providers/Local';
 import { clearConnectionTestResult } from '../../src/services/connection-test-store';
 
-const healthResult = (status: 'ok' | 'needs_reconnect' | 'failed' | 'untestable') => ({
+const healthResult = (
+  status: 'ok' | 'needs_reconnect' | 'failed' | 'untestable',
+  message = 'Account check result',
+) => ({
   connection_id: 'sub-openai',
   provider: 'openai',
   label: 'ChatGPT',
@@ -179,7 +182,7 @@ const healthResult = (status: 'ok' | 'needs_reconnect' | 'failed' | 'untestable'
   model: null,
   latency_ms: null,
   http_status: null,
-  message: status === 'failed' ? 'Provider did not respond within 20s.' : 'Account check result',
+  message,
   tested_at: '2026-10-23T00:00:00.000Z',
 });
 
@@ -293,19 +296,24 @@ describe('provider pages', () => {
     );
   };
 
-  it('shows an actionable relink banner and opens the affected subscription provider', async () => {
+  it('shows an actionable sign-in banner and opens the affected subscription provider', async () => {
     mockGetSubscriptionHealth.mockResolvedValue({ connections: [healthResult('needs_reconnect')] });
     render(() => <Subscriptions />);
     await waitForConnectedAgent('ChatGPT');
     expect((await screen.findByRole('alert')).textContent).toContain('OpenAI · ChatGPT');
-    expect(screen.getByText('Needs relink')).toBeDefined();
+    expect(screen.getByText('Needs sign-in')).toBeDefined();
     expect(mockTestProviderConnection).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Relink ChatGPT' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again for ChatGPT' }));
     await screen.findByRole('dialog', { name: 'provider modal' });
+    // The banner names the account so the modal can highlight the exact row.
     expect(mockProviderSelectModal).toHaveBeenCalledWith(
       expect.objectContaining({
-        providerDeepLink: { providerId: 'openai', authType: 'subscription' },
+        providerDeepLink: {
+          providerId: 'openai',
+          authType: 'subscription',
+          accountLabel: 'ChatGPT',
+        },
       }),
     );
 
@@ -315,36 +323,65 @@ describe('provider pages', () => {
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   });
 
-  it('clears a failed connection warning after a successful explicit check', async () => {
-    mockGetSubscriptionHealth.mockResolvedValue({ connections: [healthResult('failed')] });
+  it('clears a sign-in warning after a successful explicit check', async () => {
+    mockGetSubscriptionHealth.mockResolvedValue({
+      connections: [healthResult('needs_reconnect')],
+    });
     mockTestProviderConnection.mockResolvedValue({
       ...healthResult('ok'),
       tested_at: '2026-10-23T01:00:00.000Z',
     });
     render(() => <Subscriptions />);
-    expect((await screen.findByRole('alert')).textContent).toContain('Provider did not respond');
+    expect((await screen.findByRole('alert')).textContent).toContain('Sign in again');
     fireEvent.click(screen.getByRole('button', { name: 'Check ChatGPT again' }));
     await waitFor(() => expect(mockTestProviderConnection).toHaveBeenCalledWith('sub-openai'));
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
     expect(screen.queryByText('Connection issue')).toBeNull();
   });
 
-  it('offers model refresh for an account without discovered models and clears when restored', async () => {
+  it('keeps quota, rate-limit, timeout, and unknown failures out of the banner', async () => {
+    // A second account that does need a sign-in proves the banner rendered:
+    // it must list that account and nothing else.
+    const withSentinel = structuredClone(globalProvidersResponse);
+    withSentinel.providers[0]!.connections.push(connection('sub-sentinel', 'Sentinel account'));
+    mockGetGlobalProviders.mockResolvedValue(withSentinel);
+    for (const message of [
+      'The usage limit has been reached',
+      'Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-12-10 10:06:20',
+      'Your token-plan 1-month quota has been exhausted.',
+      'Rate limit exceeded, retry in 30s.',
+      'Provider did not respond within 20s.',
+      'Requested entity was not found.',
+      'Subscription cancelled — this plan is no longer active.',
+    ]) {
+      mockGetSubscriptionHealth.mockResolvedValue({
+        connections: [
+          healthResult('failed', message),
+          {
+            ...healthResult('needs_reconnect'),
+            connection_id: 'sub-sentinel',
+            label: 'Sentinel account',
+          },
+        ],
+      });
+      const view = render(() => <Subscriptions />);
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toContain('1 subscription needs attention');
+      expect(alert.textContent).toContain('OpenAI · Sentinel account');
+      expect(alert.textContent).not.toContain('OpenAI · ChatGPT');
+      view.unmount();
+    }
+  });
+
+  it('keeps an account without discovered models out of the attention banner', async () => {
     const noModels = structuredClone(globalProvidersResponse);
     noModels.providers[0]!.connections[0]!.cached_model_count = 0;
     mockGetGlobalProviders.mockResolvedValueOnce(noModels);
+    mockGetSubscriptionHealth.mockResolvedValue({ connections: [healthResult('untestable')] });
     render(() => <Subscriptions />);
     await waitForConnectedAgent('ChatGPT');
-    await screen.findByText('Needs refresh');
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh models for ChatGPT' }));
-    await waitFor(() =>
-      expect(mockRefreshProviderModels).toHaveBeenCalledWith(
-        'demo-agent',
-        'openai',
-        'subscription',
-      ),
-    );
-    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    await waitFor(() => expect(mockGetSubscriptionHealth).toHaveBeenCalled());
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('keeps shared and inactive subscriptions out of the health actions', async () => {
@@ -376,7 +413,9 @@ describe('provider pages', () => {
   });
 
   it('keeps a known warning when a later health read fails', async () => {
-    mockGetSubscriptionHealth.mockResolvedValue({ connections: [healthResult('failed')] });
+    mockGetSubscriptionHealth.mockResolvedValue({
+      connections: [healthResult('needs_reconnect')],
+    });
     render(() => <Subscriptions />);
     await waitForConnectedAgent('ChatGPT');
     await screen.findByRole('alert');
@@ -385,7 +424,7 @@ describe('provider pages', () => {
     mockGetSubscriptionHealth.mockRejectedValue(new Error('Offline'));
     fireEvent.click(screen.getByText('update'));
     await waitFor(() => expect(mockGetSubscriptionHealth).toHaveBeenCalledTimes(2));
-    expect(screen.getByRole('alert').textContent).toContain('Provider did not respond');
+    expect(screen.getByRole('alert').textContent).toContain('Sign in again');
   });
 
   it('shows each connection its OWN attempt rate, never the provider blend', async () => {
