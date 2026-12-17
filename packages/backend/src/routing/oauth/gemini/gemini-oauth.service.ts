@@ -4,7 +4,7 @@ import { ProviderService } from '../../routing-core/provider.service';
 import { ModelDiscoveryService } from '../../../model-discovery/model-discovery.service';
 import { OAuthTokenBlob } from '../core';
 import { RedirectPkceOauthBaseService } from '../core/redirect-pkce-oauth.base';
-import { CodeAssistClientService } from './codeassist-client.service';
+import { CodeAssistAccountProbe, CodeAssistClientService } from './codeassist-client.service';
 
 // Default OAuth client borrowed from the official Antigravity CLI (`agy`).
 // Gemini Code Assist for individuals was shut down; personal Google
@@ -71,5 +71,18 @@ export class GeminiOauthService extends RedirectPkceOauthBaseService {
         : undefined;
     const { projectId } = await this.codeAssist.onboard(blob.t, googleCloudProjectId);
     return { ...blob, u: projectId };
+  }
+
+  /**
+   * Read-only Cloud Code identity check for the health probe: is this token
+   * still attached to a live account? No completion is burned, so the probe
+   * never trips usage limits. Not part of `unwrapToken` — refresh semantics
+   * stay untouched.
+   */
+  async probeAccount(accessToken: string, storedProjectId?: string) {
+    return CodeAssistAccountProbe.check(
+      (body) => this.codeAssist.loadAccount(accessToken, body),
+      storedProjectId,
+    );
   }
 }

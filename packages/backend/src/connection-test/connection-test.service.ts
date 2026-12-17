@@ -138,17 +138,17 @@ export class ConnectionTestService {
       return result;
     };
 
+    const isGoogleSubscription =
+      connection.auth_type === 'subscription' && connection.provider.toLowerCase() === 'gemini';
     const preferredModel =
       connection.auth_type === 'subscription'
         ? getSubscriptionProviderConfig(connection.provider)?.connectionTestModel
         : undefined;
-    // Match the routing catalog's read-time supplementation when the provider
-    // specifies a diagnostic model: an account's snapshot may predate it.
     const models = preferredModel
       ? supplementWithKnownModels([...(connection.cached_models ?? [])], connection.provider)
       : connection.cached_models;
     const model = pickTestModel(models, preferredModel);
-    if (!model) {
+    if (!model && !isGoogleSubscription) {
       return done(
         'untestable',
         'No models discovered for this connection yet — refresh models, then test again.',
@@ -186,6 +186,28 @@ export class ConnectionTestService {
       );
     }
 
+    // A completion can fail for a model or project without proving the Google
+    // login is broken. Check Cloud Code account access directly instead.
+    if (isGoogleSubscription) {
+      const probe = await this.geminiOauth.probeAccount(resolved.apiKey, resolved.resourceUrl);
+      if (probe.ok) {
+        return done('ok', 'Google account is signed in and Cloud Code recognises it.', {
+          latency_ms: null,
+          http_status: null,
+        });
+      }
+      if (probe.httpStatus === 401 || probe.httpStatus === 403) {
+        return done('needs_reconnect', 'Sign in again to relink this subscription.', {
+          http_status: probe.httpStatus,
+        });
+      }
+      // Anything else (no record, a 5xx, a timeout) says nothing about the
+      // login. Stay quiet rather than flagging a working account.
+      return done('ok', 'Google account is signed in; its status could not be confirmed.', {
+        http_status: probe.httpStatus,
+      });
+    }
+
     const customProvider = CustomProviderService.isCustom(connection.provider)
       ? await this.customProviderRepo.findOne({
           where: {
@@ -198,19 +220,13 @@ export class ConnectionTestService {
     const { customEndpoint, forwardModel } = resolveForwardEndpoint({
       provider: connection.provider,
       authType: connection.auth_type,
-      model: model.id,
+      // The only model-less route is the Google account probe, which returned above.
+      model: model!.id,
       providerRegion: connection.region,
       resourceUrl: connection.auth_type === 'subscription' ? resolved.resourceUrl : undefined,
       customProvider,
       logger: this.logger,
     });
-
-    // Gemini OAuth stores the CodeAssist project id (not a URL) in the same
-    // `u` slot; it rides as providerResource, matching the proxy and playground.
-    const providerResource =
-      connection.auth_type === 'subscription' && connection.provider.toLowerCase() === 'gemini'
-        ? resolved.resourceUrl
-        : undefined;
 
     const abort = new AbortController();
     const timeout = setTimeout(() => abort.abort(), TEST_TIMEOUT_MS);
@@ -226,7 +242,6 @@ export class ConnectionTestService {
         authType: connection.auth_type,
         customEndpoint,
         signal: abort.signal,
-        ...(providerResource ? { providerResource } : {}),
       });
 
       const latency = Date.now() - startedAt;

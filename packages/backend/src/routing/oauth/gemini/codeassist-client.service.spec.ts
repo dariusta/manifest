@@ -1,4 +1,5 @@
-import { CodeAssistClientService } from './codeassist-client.service';
+import { CodeAssistAccountProbe, CodeAssistClientService } from './codeassist-client.service';
+// Probe spec co-located with the client (no production callers of the spec).
 
 const originalFetch = global.fetch;
 
@@ -347,6 +348,83 @@ describe('CodeAssistClientService', () => {
       );
       await jest.advanceTimersByTimeAsync(5_000);
       await assertion;
+    });
+  });
+
+  it('bounds the read-only account lookup and falls back on a missing daily endpoint', async () => {
+    const body = { metadata: {} };
+    const account = { currentTier: { id: 'standard-tier' } };
+    fetchMock.mockResolvedValueOnce(mockErrorResponse(404, 'Not found'));
+    fetchMock.mockResolvedValueOnce(mockOkResponse(account));
+
+    await expect(svc.loadAccount('access-token', body)).resolves.toEqual(account);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      'https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist',
+      'https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist',
+    ]);
+    const signal = fetchMock.mock.calls[0][1].signal;
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(fetchMock.mock.calls[1][1].signal).toBe(signal);
+  });
+
+  describe('CodeAssistAccountProbe', () => {
+    it('returns ok when a project is on record', async () => {
+      const callLoad = jest.fn().mockResolvedValue({
+        currentTier: { id: 'standard-tier' },
+        cloudaicompanionProject: 'proj-live',
+      });
+      await expect(CodeAssistAccountProbe.check(callLoad, 'proj-live')).resolves.toEqual({
+        ok: true,
+        projectId: 'proj-live',
+      });
+      expect(callLoad).toHaveBeenCalledTimes(1);
+      expect(callLoad.mock.calls[0][0]).toMatchObject({
+        cloudaicompanionProject: 'proj-live',
+      });
+    });
+
+    it('retries without the project after a stale-project 404', async () => {
+      const callLoad = jest
+        .fn()
+        .mockRejectedValueOnce(new Error('Cloud Code :loadCodeAssist failed (404)'))
+        .mockResolvedValueOnce({
+          currentTier: { id: 'standard-tier' },
+          cloudaicompanionProject: 'proj-fresh',
+        });
+      await expect(CodeAssistAccountProbe.check(callLoad, 'proj-stale')).resolves.toEqual({
+        ok: true,
+        projectId: 'proj-fresh',
+      });
+      expect(callLoad).toHaveBeenCalledTimes(2);
+      expect(callLoad.mock.calls[1][0]).not.toHaveProperty('cloudaicompanionProject');
+    });
+
+    it('treats a 404 as inconclusive: the login was not rejected', async () => {
+      const callLoad = jest
+        .fn()
+        .mockRejectedValue(new Error('Cloud Code :loadCodeAssist failed (404)'));
+      await expect(CodeAssistAccountProbe.check(callLoad, 'proj-gone')).resolves.toEqual({
+        ok: true,
+        projectId: 'proj-gone',
+      });
+    });
+
+    it('reports a missing tier as a dead subscription', async () => {
+      const callLoad = jest.fn().mockResolvedValue({ currentTier: null });
+      await expect(CodeAssistAccountProbe.check(callLoad)).resolves.toMatchObject({
+        ok: false,
+        httpStatus: null,
+      });
+    });
+
+    it.each([401, 403, 500])('preserves HTTP %i for health classification', async (status) => {
+      const callLoad = jest
+        .fn()
+        .mockRejectedValue(new Error(`Cloud Code :loadCodeAssist failed (${status})`));
+      await expect(CodeAssistAccountProbe.check(callLoad)).resolves.toMatchObject({
+        ok: false,
+        httpStatus: status,
+      });
     });
   });
 });
