@@ -9,17 +9,13 @@ vi.mock('../../src/services/connection-test-store.js', () => ({
 }));
 
 describe('ReconnectAccountButton', () => {
-  it('reads "Sign in again" whether or not the account currently needs it', () => {
+  it('appears on its own when the account starts needing a sign-in while mounted', () => {
+    // Deliberately no `always`: the health change alone has to reveal it.
     const [connectionId, setConnectionId] = createSignal('ok');
     render(() => (
-      <ReconnectAccountButton
-        connectionId={connectionId()}
-        label="Work"
-        always
-        onReconnect={vi.fn()}
-      />
+      <ReconnectAccountButton connectionId={connectionId()} label="Work" onReconnect={vi.fn()} />
     ));
-    expect(screen.getByRole('button', { name: 'Sign in again for Work' })).not.toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
     setConnectionId('needs-it');
     expect(screen.getByRole('button', { name: 'Sign in again for Work' })).not.toBeNull();
   });
