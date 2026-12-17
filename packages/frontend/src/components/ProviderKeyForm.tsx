@@ -80,6 +80,12 @@ export interface ProviderKeyFormProps {
    * provider is removed with its definition, never by dropping its last key.
    */
   canDisconnect?: boolean;
+  /**
+   * Account the "needs attention" banner sent the user here to fix. Names it
+   * above the key chain and marks its row, since a token-key account has no
+   * sign-in button to highlight.
+   */
+  relinkLabel?: string | null;
   onBack: () => void;
   onUpdate: () => void;
 }
@@ -541,6 +547,7 @@ const ProviderKeyForm: Component<ProviderKeyFormProps> = (props) => {
           setAddKeyOpen={props.setAddKeyOpen}
           endpointRegions={endpointRegions()}
           endpointRegionLabel={endpointRegionLabel}
+          relinkLabel={props.relinkLabel}
           onUpdate={props.onUpdate}
           onDelete={(label) => handleDisconnect(label)}
         />
@@ -866,6 +873,8 @@ interface KeyChainViewProps {
   setAddKeyOpen?: Setter<boolean>;
   endpointRegions: SubscriptionEndpointRegion[];
   endpointRegionLabel: (value: string | null | undefined) => string | undefined;
+  /** Account the "needs attention" banner sent the user here to fix. */
+  relinkLabel?: string | null;
   onUpdate: () => void;
   onDelete: (label: string) => void;
 }
@@ -921,6 +930,12 @@ const KeyChainView: Component<KeyChainViewProps> = (props) => {
   return (
     <div class="provider-detail__field">
       <label class="provider-detail__label">API Keys</label>
+      <Show when={props.relinkLabel}>
+        <p class="provider-detail__hint" role="status">
+          “{props.relinkLabel}” needs a new key. Add it again under the same name to replace the
+          saved one; harnesses keep using it.
+        </p>
+      </Show>
       <ul
         role="list"
         aria-label={`API keys for ${props.provDef.name}`}
@@ -937,6 +952,9 @@ const KeyChainView: Component<KeyChainViewProps> = (props) => {
                       <div style="font-weight: 500; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
                         {k.label}
                       </div>
+                      <Show when={props.relinkLabel === k.label}>
+                        <span class="subscription-health-badge">Needs new key</span>
+                      </Show>
                       <div style="font-size: var(--font-size-xs); color: hsl(var(--muted-foreground)); display: flex; gap: 6px; min-width: 0;">
                         <button
                           type="button"

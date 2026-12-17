@@ -243,6 +243,32 @@ describe('SubscriptionHealthCronService', () => {
     }
   });
 
+  it('does not start a second sweep while one is still running', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const ok = { status: 'ok', message: 'Replied in 100ms.' };
+    mockFind.mockResolvedValue([connection()]);
+    // The first sweep reaches its check and waits there.
+    mockTest.mockImplementationOnce(async () => {
+      await gate;
+      return ok;
+    });
+    const first = service.checkSubscriptionHealth();
+    for (let tick = 0; tick < 5; tick++) await Promise.resolve();
+
+    // The boot sweep and the daily tick coincide: the second must stand down.
+    await expect(service.checkSubscriptionHealth()).resolves.toBe(0);
+    expect(mockTest).toHaveBeenCalledTimes(1);
+
+    release();
+    await expect(first).resolves.toBe(0);
+    mockTest.mockResolvedValue(ok);
+    await service.checkSubscriptionHealth();
+    expect(mockTest).toHaveBeenCalledTimes(2);
+  });
+
   it('survives a single exploding connection test', async () => {
     mockFind.mockResolvedValue([connection({ id: 'boom' }), connection({ id: 'fine' })]);
     mockTest

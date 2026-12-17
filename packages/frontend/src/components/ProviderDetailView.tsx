@@ -541,6 +541,7 @@ const ProviderDetailView: Component<ProviderDetailViewProps> = (props) => {
           providers={props.providers}
           addKeyOpen={addKeyOpen}
           setAddKeyOpen={setAddKeyOpen}
+          relinkLabel={props.relinkLabel}
           onBack={props.onBack}
           onUpdate={props.onUpdate}
         />

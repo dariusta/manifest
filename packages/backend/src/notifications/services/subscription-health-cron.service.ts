@@ -52,6 +52,9 @@ export class SubscriptionHealthCronService implements OnApplicationBootstrap, On
 
   private bootSweepTimer: ReturnType<typeof setTimeout> | null = null;
 
+  /** True while a sweep is running, so two sweeps never interleave. */
+  private sweepRunning = false;
+
   constructor(
     @InjectRepository(TenantProvider)
     private readonly providerRepo: Repository<TenantProvider>,
@@ -95,6 +98,20 @@ export class SubscriptionHealthCronService implements OnApplicationBootstrap, On
    */
   @Cron(CronExpression.EVERY_DAY_AT_4AM)
   async checkSubscriptionHealth(tenantId?: string): Promise<number> {
+    // The boot sweep and the daily tick can coincide. Two sweeps at once would
+    // interleave, and a slower check that started earlier could finish last
+    // and overwrite the newer result. The trigger that arrives second stands
+    // down: the running sweep covers the same connections.
+    if (this.sweepRunning) return 0;
+    this.sweepRunning = true;
+    try {
+      return await this.sweep(tenantId);
+    } finally {
+      this.sweepRunning = false;
+    }
+  }
+
+  private async sweep(tenantId?: string): Promise<number> {
     const connections = await this.providerRepo.find({
       where: {
         ...(tenantId ? { tenant_id: tenantId } : {}),
