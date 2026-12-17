@@ -197,8 +197,10 @@ describe('OAuthDetailView', () => {
     expect(screen.getByText('Accounts')).toBeDefined();
     expect(screen.getByText('Work account')).toBeDefined();
     expect(screen.getByText('Personal account')).toBeDefined();
-    expect(screen.getByRole('button', { name: 'Reconnect account Work account' })).toBeDefined();
-    expect(screen.queryByRole('button', { name: 'Reconnect account Personal account' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Sign in again for Work account' })).toBeDefined();
+    expect(
+      screen.getByRole('button', { name: 'Sign in again for Personal account' }),
+    ).toBeDefined();
   });
 
   it('reconnects the named account instead of adding another', async () => {
@@ -209,7 +211,7 @@ describe('OAuthDetailView', () => {
     const keys = [makeKey({ id: 'k1', label: 'Work' }), makeKey({ id: 'k2', label: 'Personal' })];
     const { onUpdate } = renderView({ connected: true, activeKeys: keys });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reconnect account Work' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again for Work' }));
 
     await waitFor(() =>
       expect(mockGetOpenaiOAuthUrl).toHaveBeenCalledWith('test-agent', { label: 'Work' }),
@@ -232,7 +234,7 @@ describe('OAuthDetailView', () => {
     const keys = [makeKey({ id: 'k1', label: 'Work' }), makeKey({ id: 'k2', label: 'Personal' })];
     renderView({ connected: true, activeKeys: keys });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reconnect account Work' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again for Work' }));
 
     await waitFor(() => {
       expect(mockToastError).toHaveBeenCalledWith(expect.stringMatching(/Popup was blocked/));
@@ -241,12 +243,38 @@ describe('OAuthDetailView', () => {
     expect(screen.queryByPlaceholderText(/localhost:1455/)).toBeNull();
   });
 
+  it('lets a reconnect finish by pasting the callback URL', async () => {
+    // A hosted dashboard has no loopback callback listener, so the manual
+    // callback field has to stay available while an account is reconnecting.
+    mockGetOpenaiOAuthUrl.mockResolvedValue({
+      url: 'https://auth.openai.com/authorize?state=s1',
+    });
+    vi.spyOn(window, 'open').mockReturnValue({ closed: false } as Window);
+    mockSubmitOpenaiOAuthCallback.mockResolvedValue({ ok: true });
+    const keys = [makeKey({ id: 'k1', label: 'Work' })];
+    const { onUpdate } = renderView({ connected: true, activeKeys: keys });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again for Work' }));
+
+    const input = await screen.findByPlaceholderText(/localhost:1455/);
+    fireEvent.input(input, {
+      target: { value: 'http://localhost:1455/auth/callback?code=c1&state=s1' },
+    });
+    fireEvent.click(screen.getByText('Connect'));
+
+    await waitFor(() => expect(mockSubmitOpenaiOAuthCallback).toHaveBeenCalledWith('c1', 's1'));
+    await waitFor(() =>
+      expect(mockToastSuccess).toHaveBeenCalledWith('OpenAI account reconnected'),
+    );
+    expect(onUpdate).toHaveBeenCalled();
+  });
+
   it('keeps the account list when a reconnect start fails', async () => {
     mockGetOpenaiOAuthUrl.mockRejectedValue(new Error('network'));
     const keys = [makeKey({ id: 'k1', label: 'Work' }), makeKey({ id: 'k2', label: 'Personal' })];
     renderView({ connected: true, activeKeys: keys });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reconnect account Work' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again for Work' }));
 
     await waitFor(() => expect(mockGetOpenaiOAuthUrl).toHaveBeenCalled());
     expect(screen.getByText('Accounts')).toBeDefined();

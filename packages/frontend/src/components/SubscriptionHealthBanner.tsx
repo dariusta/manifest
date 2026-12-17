@@ -8,22 +8,25 @@ import {
 import '../styles/subscription-health.css';
 
 export interface SubscriptionIssue {
-  status: 'needs_reconnect' | 'refresh' | 'failed';
+  status: 'needs_reconnect';
   message: string;
 }
 
+/**
+ * Attention-only classification: the banner shows an account only when its
+ * saved login was rejected and the operator must sign in again. Quota,
+ * rate limits, provider hiccups, and every other failure stay quiet.
+ */
 export function subscriptionIssue(
   connection: TenantProviderConnection,
   result?: ConnectionTestResult,
 ): SubscriptionIssue | undefined {
   if (!connection.is_active || connection.shared) return;
-  if (result?.status === 'needs_reconnect') {
-    return { status: 'needs_reconnect', message: 'Sign in again to relink this subscription.' };
-  }
-  if (connection.cached_model_count === 0 || result?.status === 'untestable') {
-    return { status: 'refresh', message: 'Refresh models so this subscription can be used.' };
-  }
-  if (result?.status === 'failed') return { status: 'failed', message: result.message };
+  if (result?.status !== 'needs_reconnect') return;
+  return {
+    status: 'needs_reconnect',
+    message: 'The saved login no longer works. Sign in again — this account stays in place.',
+  };
 }
 
 interface ConnectionRow {
@@ -36,10 +39,7 @@ interface Props {
   rows: ConnectionRow[];
   health: Map<string, ConnectionTestResult>;
   canManage: boolean;
-  refreshingProvider: string | null;
-  onManage: (provider: string, result?: ConnectionTestResult) => void;
-  onRefresh: (provider: string) => void;
-  onViewDetails: (connectionId: string) => void;
+  onManage: (provider: string, result?: ConnectionTestResult, accountLabel?: string) => void;
 }
 
 const SubscriptionHealthBanner: Component<Props> = (props) => {
@@ -85,48 +85,23 @@ const SubscriptionHealthBanner: Component<Props> = (props) => {
                   <p>{row.issue.message}</p>
                 </div>
                 <div class="subscription-health__actions">
-                  <Show when={row.issue.status !== 'refresh'}>
-                    <button
-                      type="button"
-                      class="btn btn--outline btn--sm"
-                      aria-label={`Check ${row.connection.label} again`}
-                      disabled={isConnectionTestRunning(row.connection.id)}
-                      onClick={() => void runConnectionTest(row.connection.id)}
-                    >
-                      {isConnectionTestRunning(row.connection.id) ? 'Checking…' : 'Check again'}
-                    </button>
-                  </Show>
                   <button
                     type="button"
                     class="btn btn--outline btn--sm"
-                    aria-label={
-                      row.issue.status === 'needs_reconnect'
-                        ? `Relink ${row.connection.label}`
-                        : row.issue.status === 'refresh'
-                          ? `Refresh models for ${row.connection.label}`
-                          : `View details for ${row.connection.label}`
-                    }
-                    disabled={
-                      row.issue.status !== 'failed' &&
-                      (!props.canManage || props.refreshingProvider !== null)
-                    }
-                    onClick={() => {
-                      if (row.issue.status === 'needs_reconnect') {
-                        props.onManage(row.provider, row.result);
-                      } else if (row.issue.status === 'refresh') {
-                        props.onRefresh(row.provider);
-                      } else {
-                        props.onViewDetails(row.connection.id);
-                      }
-                    }}
+                    aria-label={`Check ${row.connection.label} again`}
+                    disabled={isConnectionTestRunning(row.connection.id)}
+                    onClick={() => void runConnectionTest(row.connection.id)}
                   >
-                    {row.issue.status === 'needs_reconnect'
-                      ? 'Relink subscription'
-                      : row.issue.status === 'refresh'
-                        ? props.refreshingProvider === row.provider
-                          ? 'Refreshing…'
-                          : 'Refresh models'
-                        : 'View details'}
+                    {isConnectionTestRunning(row.connection.id) ? 'Checking…' : 'Check again'}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn--outline btn--sm"
+                    aria-label={`Sign in again for ${row.connection.label}`}
+                    disabled={!props.canManage}
+                    onClick={() => props.onManage(row.provider, row.result, row.connection.label)}
+                  >
+                    Sign in again
                   </button>
                 </div>
               </li>

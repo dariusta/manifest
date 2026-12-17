@@ -46,6 +46,91 @@ export interface OnboardResult {
   tierId: string;
 }
 
+export interface AccountProbeOk {
+  /** Cloud Code recognises the account (a project or tier is on record). */
+  ok: true;
+  projectId: string | null;
+}
+
+export interface AccountProbeFailed {
+  ok: false;
+  httpStatus: number | null;
+  message: string;
+  /** The login itself works, but the account must be signed in again to repair it. */
+  signInRequired?: boolean;
+}
+
+/**
+ * Read-only account check: is this OAuth token still attached to a live
+ * Cloud Code account? Pure identity — no completion is burned, so it never
+ * trips usage limits, and it tolerates the "Requested entity was not found"
+ * shape that generateContent returns for missing projects.
+ */
+export class CodeAssistAccountProbe {
+  static async check(
+    callLoad: (body: Record<string, unknown>) => Promise<LoadCodeAssistResponse>,
+    storedProjectId?: string,
+  ): Promise<AccountProbeOk | AccountProbeFailed> {
+    const attempt = (projectId?: string) =>
+      callLoad(
+        projectId
+          ? { cloudaicompanionProject: projectId, metadata: CLIENT_METADATA }
+          : { metadata: CLIENT_METADATA },
+      );
+    const stored = storedProjectId?.trim();
+    // Set when Cloud Code rejected the stored project and the account had to
+    // be looked up without it.
+    let storedRejected = false;
+    let loaded: LoadCodeAssistResponse;
+    try {
+      try {
+        loaded = await attempt(stored);
+      } catch (error) {
+        if (!stored || !(error instanceof Error) || !error.message.includes('failed (404)'))
+          throw error;
+        storedRejected = true;
+        loaded = await attempt();
+      }
+    } catch (error) {
+      const match = error instanceof Error && /failed \((\d{3})\)/.exec(error.message);
+      // Inconclusive, not a rejected login: a 404 means "no account record
+      // here" (how the daily endpoint answers healthy accounts), and 5xx or a
+      // timeout says nothing about the login. Only 401/403 reach the caller as
+      // a sign-in failure.
+      return {
+        ok: false,
+        httpStatus: match ? Number(match[1]) : null,
+        message: 'Could not verify the Google Cloud Code account.',
+      };
+    }
+    const project = loaded.cloudaicompanionProject ?? null;
+    const tier = loaded.paidTier?.id ?? loaded.currentTier?.id;
+    if (tier) {
+      // Inference keeps sending the stored project. When Cloud Code now answers
+      // with a different one the route stays broken until onboarding runs
+      // again, and a re-sign-in is what runs it. Reporting healthy here would
+      // hide that.
+      if (storedRejected && project && project !== stored) {
+        return {
+          ok: false,
+          signInRequired: true,
+          httpStatus: null,
+          message: "This account's Cloud Code project changed. Sign in again to relink it.",
+        };
+      }
+      return { ok: true, projectId: project };
+    }
+    // Token is valid but Cloud Code records no tier for this account:
+    // the subscription has stopped working until the user signs in again.
+    return {
+      ok: false,
+      httpStatus: null,
+      message:
+        'Google Cloud Code has no active tier for this account. Sign in again to relink this subscription.',
+    };
+  }
+}
+
 interface LoadCodeAssistResponse {
   currentTier?: CodeAssistTier | null;
   cloudaicompanionProject?: string | null;
@@ -74,6 +159,23 @@ interface LongRunningOperation {
 @Injectable()
 export class CodeAssistClientService {
   private readonly logger = new Logger(CodeAssistClientService.name);
+
+  /**
+   * Read-only `:loadCodeAssist` with the client's own daily → prod 404
+   * fallback. Exists so the identity probe gets the same resilience as
+   * onboarding without duplicating the endpoint loop.
+   */
+  async loadAccount(
+    accessToken: string,
+    body: Record<string, unknown>,
+  ): Promise<LoadCodeAssistResponse> {
+    return this.callJson<LoadCodeAssistResponse>(
+      ':loadCodeAssist',
+      accessToken,
+      body,
+      AbortSignal.timeout(10_000),
+    );
+  }
 
   /**
    * One-time-per-user setup. Returns the project id that must be sent on
@@ -159,12 +261,13 @@ export class CodeAssistClientService {
     method: ':loadCodeAssist' | ':onboardUser',
     accessToken: string,
     body: Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<T> {
     let lastError: Error | undefined;
     for (const base of CODE_ASSIST_ENDPOINTS) {
       const url = `${base}/${CODE_ASSIST_VERSION}${method}`;
       try {
-        return await this.postJson<T>(url, accessToken, body, `Cloud Code ${method}`);
+        return await this.postJson<T>(url, accessToken, body, `Cloud Code ${method}`, signal);
       } catch (error) {
         lastError = error instanceof Error ? error : new Error(String(error));
         if (!this.shouldFallbackToNextEndpoint(lastError)) {
@@ -190,14 +293,17 @@ export class CodeAssistClientService {
     accessToken: string,
     body: Record<string, unknown>,
     label: string,
+    signal?: AbortSignal,
   ): Promise<T> {
     const response = await fetch(url, {
       method: 'POST',
+      ...(signal ? { signal } : {}),
       headers: buildAntigravitySubscriptionHeaders(accessToken),
       body: JSON.stringify(body),
     });
     if (!response.ok) {
-      const text = await response.text();
+      // An unreadable body must not hide the status: the health check reads it.
+      const text = await response.text().catch(() => '');
       this.logger.error(`${label} failed (${response.status}): ${scrubSecrets(text)}`);
       throw new Error(`${label} failed (${response.status})`);
     }

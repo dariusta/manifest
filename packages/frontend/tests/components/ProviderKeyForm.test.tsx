@@ -75,6 +75,7 @@ interface MountOpts {
   keyInput?: string;
   providers?: RoutingProvider[];
   addKeyOpen?: boolean;
+  relinkLabel?: string | null;
   onBack?: () => void;
   onUpdate?: () => void;
 }
@@ -109,6 +110,7 @@ function mount(opts: MountOpts) {
       providers={opts.providers}
       addKeyOpen={addKeyOpen}
       setAddKeyOpen={setAddKeyOpen}
+      relinkLabel={opts.relinkLabel}
       onBack={onBack}
       onUpdate={onUpdate}
     />
@@ -976,6 +978,38 @@ describe('ProviderKeyForm', () => {
       });
       expect(container.querySelector('.provider-detail__label')!.textContent).toBe('API Keys');
       expect(container.querySelector('ul[role="list"]')).toBeDefined();
+    });
+
+    it('names the account the needs-attention banner sent the user to fix', () => {
+      const def = makeProviderDef({ id: 'openai', name: 'OpenAI' });
+      const { getByText, queryByText } = mount({
+        provDef: def,
+        connected: true,
+        relinkLabel: 'Work',
+        providers: [
+          makeProvider({ id: 'p1', label: 'Personal', priority: 0 }),
+          makeProvider({ id: 'p2', label: 'Work', priority: 1 }),
+        ],
+      });
+      expect(getByText(/“Work” needs a new key/)).toBeDefined();
+      // Only the affected account's row is marked.
+      const badge = getByText('Needs new key');
+      expect(badge.closest('li')!.textContent).toContain('Work');
+      expect(badge.closest('li')!.textContent).not.toContain('Personal');
+    });
+
+    it('shows no account hint in the key chain when no account was named', () => {
+      const def = makeProviderDef({ id: 'openai', name: 'OpenAI' });
+      const { queryByText } = mount({
+        provDef: def,
+        connected: true,
+        providers: [
+          makeProvider({ id: 'p1', label: 'Personal', priority: 0 }),
+          makeProvider({ id: 'p2', label: 'Work', priority: 1 }),
+        ],
+      });
+      expect(queryByText(/needs a new key/)).toBeNull();
+      expect(queryByText('Needs new key')).toBeNull();
     });
 
     it('renders each key by its label without chain badges', () => {

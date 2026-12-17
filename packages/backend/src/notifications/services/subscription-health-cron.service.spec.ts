@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { SubscriptionHealthCronService } from './subscription-health-cron.service';
@@ -118,16 +119,70 @@ describe('SubscriptionHealthCronService', () => {
 
   it('dedupes repeat alerts for the same connection on the same day', async () => {
     mockFind.mockResolvedValue([connection()]);
-    mockTest.mockResolvedValue({ status: 'failed', message: 'Provider 500.' });
+    mockTest.mockResolvedValue({
+      status: 'needs_reconnect',
+      message: 'Stored credential expired.',
+    });
     mockHasAlreadySent.mockResolvedValue(true);
     await expect(service.checkSubscriptionHealth()).resolves.toBe(0);
     expect(mockSendHealthAlert).not.toHaveBeenCalled();
     expect(mockInsertLog).not.toHaveBeenCalled();
   });
 
+  it('never emails about a failure that is not a rejected login', async () => {
+    for (const message of [
+      'Subscription cancelled at period end.',
+      'The usage limit has been reached',
+      'Requested entity was not found.',
+    ]) {
+      jest.clearAllMocks();
+      mockFind.mockResolvedValue([connection()]);
+      mockTest.mockResolvedValue({ status: 'failed', message, http_status: null });
+      await expect(service.checkSubscriptionHealth()).resolves.toBe(0);
+      expect(mockSendHealthAlert).not.toHaveBeenCalled();
+      expect(mockInsertLog).not.toHaveBeenCalled();
+    }
+  });
+
+  it('stays silent on quota, rate limits, and hiccups and resets the streak', async () => {
+    const rejected = {
+      status: 'needs_reconnect',
+      message: 'Stored credential could not be refreshed.',
+      http_status: null,
+    };
+    mockFind.mockResolvedValue([connection()]);
+    // Two rejected logins in a row build a streak of two.
+    mockTest.mockResolvedValue(rejected);
+    await service.checkSubscriptionHealth();
+    await service.checkSubscriptionHealth();
+    expect(mockSendHealthAlert.mock.calls[1][1].consecutiveFailures).toBe(2);
+
+    for (const message of [
+      'The usage limit has been reached',
+      'Weekly/Monthly Limit Exhausted. Resets soon.',
+      'Rate limit exceeded, retry in 30s.',
+      'Provider did not respond within 20s.',
+    ]) {
+      mockTest.mockResolvedValue({ status: 'failed', message, http_status: null });
+      await expect(service.checkSubscriptionHealth()).resolves.toBe(0);
+      expect(mockSendHealthAlert).toHaveBeenCalledTimes(2);
+      expect(mockInsertLog).toHaveBeenCalledTimes(2);
+    }
+
+    // The next rejected login starts a fresh streak at 1, so the noise above
+    // really did reset it.
+    mockTest.mockResolvedValue(rejected);
+    await expect(service.checkSubscriptionHealth()).resolves.toBe(1);
+    expect(mockSendHealthAlert.mock.calls[2][1].consecutiveFailures).toBe(1);
+  });
+
   it('tracks consecutive failures across runs', async () => {
     mockFind.mockResolvedValue([connection()]);
-    mockTest.mockResolvedValue({ status: 'failed', message: 'Provider 500.' });
+    mockTest.mockResolvedValue({
+      status: 'needs_reconnect',
+      message: 'Stored credential could not be refreshed.',
+      http_status: null,
+    });
     await service.checkSubscriptionHealth();
     await service.checkSubscriptionHealth();
     expect(mockSendHealthAlert).toHaveBeenCalledTimes(2);
@@ -150,6 +205,76 @@ describe('SubscriptionHealthCronService', () => {
     mockResolveRecipientEmail.mockResolvedValue(null);
     await expect(service.checkSubscriptionHealth()).resolves.toBe(0);
     expect(mockSendHealthAlert).not.toHaveBeenCalled();
+  });
+
+  it('runs a post-boot sweep shortly after startup', async () => {
+    jest.useFakeTimers();
+    try {
+      mockFind.mockResolvedValue([connection()]);
+      mockTest.mockResolvedValue({ status: 'ok', message: 'Replied in 100ms.' });
+      service.onApplicationBootstrap();
+      expect(mockTest).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(120_000);
+      expect(mockTest).toHaveBeenCalledTimes(1);
+      service.onModuleDestroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('logs and survives a failing post-boot sweep', async () => {
+    jest.useFakeTimers();
+    const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    try {
+      mockFind.mockRejectedValue(new Error('DB gone'));
+      service.onApplicationBootstrap();
+      await jest.advanceTimersByTimeAsync(120_000);
+      expect(error).toHaveBeenCalledWith(
+        expect.stringContaining('Boot subscription-health sweep failed'),
+      );
+    } finally {
+      error.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it('cancels the post-boot sweep on shutdown', async () => {
+    jest.useFakeTimers();
+    try {
+      mockFind.mockResolvedValue([connection()]);
+      service.onApplicationBootstrap();
+      service.onModuleDestroy();
+      await jest.advanceTimersByTimeAsync(120_000);
+      expect(mockTest).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not start a second sweep while one is still running', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const ok = { status: 'ok', message: 'Replied in 100ms.' };
+    mockFind.mockResolvedValue([connection()]);
+    // The first sweep reaches its check and waits there.
+    mockTest.mockImplementationOnce(async () => {
+      await gate;
+      return ok;
+    });
+    const first = service.checkSubscriptionHealth();
+    for (let tick = 0; tick < 5; tick++) await Promise.resolve();
+
+    // The boot sweep and the daily tick coincide: the second must stand down.
+    await expect(service.checkSubscriptionHealth()).resolves.toBe(0);
+    expect(mockTest).toHaveBeenCalledTimes(1);
+
+    release();
+    await expect(first).resolves.toBe(0);
+    mockTest.mockResolvedValue(ok);
+    await service.checkSubscriptionHealth();
+    expect(mockTest).toHaveBeenCalledTimes(2);
   });
 
   it('survives a single exploding connection test', async () => {
