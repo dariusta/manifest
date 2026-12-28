@@ -24,6 +24,8 @@ import type { AuthType } from './api.js';
 export interface ProviderDeepLink {
   providerId: string;
   authType?: AuthType;
+  /** From the "needs attention" banner: which saved login to sign in again. */
+  accountLabel?: string;
 }
 
 export interface CustomProviderPrefill {

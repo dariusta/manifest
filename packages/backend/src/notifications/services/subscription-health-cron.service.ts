@@ -1,7 +1,15 @@
-import { Injectable, Logger, Inject, forwardRef } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  Inject,
+  forwardRef,
+  OnApplicationBootstrap,
+  OnModuleDestroy,
+} from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { subscriptionNeedsAttention } from 'manifest-shared';
 import { ConnectionTestService } from '../../connection-test/connection-test.service';
 import { TenantProvider } from '../../entities/tenant-provider.entity';
 import { Tenant } from '../../entities/tenant.entity';
@@ -23,9 +31,14 @@ import { NotificationLogService, formatNotificationTimestamp } from './notificat
  *
  * Only `subscription` auth-type connections are checked — API-key (BYOK)
  * rows have no relink action, so alerting on them would just be noise.
+ *
+ * Only a rejected login alerts (`needs_reconnect`: a missing credential, a
+ * refresh the provider refused, or a 401/403). Usage limits, rate limits,
+ * and provider hiccups are recorded in the dashboard snapshot but never
+ * emailed.
  */
 @Injectable()
-export class SubscriptionHealthCronService {
+export class SubscriptionHealthCronService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(SubscriptionHealthCronService.name);
 
   /**
@@ -34,6 +47,14 @@ export class SubscriptionHealthCronService {
    * can only cause a re-alert, never a missed one.
    */
   private readonly consecutiveFailures = new Map<string, number>();
+
+  /** Delay before the post-boot sweep so startup probes don't race migrations. */
+  private static readonly BOOT_SWEEP_DELAY_MS = 120_000;
+
+  private bootSweepTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** True while a sweep is running, so two sweeps never interleave. */
+  private sweepRunning = false;
 
   constructor(
     @InjectRepository(TenantProvider)
@@ -48,13 +69,50 @@ export class SubscriptionHealthCronService {
     private readonly notificationLog: NotificationLogService,
   ) {}
 
+  onApplicationBootstrap() {
+    // A deploy shouldn't leave health unknown until the next 4am tick.
+    // One sweep two minutes after boot; the timer is cleared on shutdown.
+    this.bootSweepTimer = setTimeout(() => {
+      this.bootSweepTimer = null;
+      void this.checkSubscriptionHealth().catch((err) =>
+        this.logger.error(`Boot subscription-health sweep failed: ${err}`),
+      );
+    }, SubscriptionHealthCronService.BOOT_SWEEP_DELAY_MS);
+    this.bootSweepTimer.unref?.();
+  }
+
+  onModuleDestroy() {
+    if (this.bootSweepTimer) {
+      clearTimeout(this.bootSweepTimer);
+      this.bootSweepTimer = null;
+    }
+  }
+
   /**
-   * Hourly sweep: test every active subscription connection, alert once per
+   * Daily sweep: test every active subscription connection, alert once per
    * day per still-broken account. Accepts an optional tenant id so a single
    * tenant can be swept on demand (same pattern as the threshold cron).
+   *
+   * Hourly pings were burning quota and manufacturing the very usage-limit
+   * failures the banner then showed; daily is frequent enough for a state
+   * that only changes when a human relinks or a provider kills a plan.
    */
-  @Cron(CronExpression.EVERY_HOUR)
+  @Cron(CronExpression.EVERY_DAY_AT_4AM)
   async checkSubscriptionHealth(tenantId?: string): Promise<number> {
+    // The boot sweep and the daily tick can coincide. Two sweeps at once would
+    // interleave, and a slower check that started earlier could finish last
+    // and overwrite the newer result. The trigger that arrives second stands
+    // down: the running sweep covers the same connections.
+    if (this.sweepRunning) return 0;
+    this.sweepRunning = true;
+    try {
+      return await this.sweep(tenantId);
+    } finally {
+      this.sweepRunning = false;
+    }
+  }
+
+  private async sweep(tenantId?: string): Promise<number> {
     const connections = await this.providerRepo.find({
       where: {
         ...(tenantId ? { tenant_id: tenantId } : {}),
@@ -68,13 +126,20 @@ export class SubscriptionHealthCronService {
     for (const connection of connections) {
       try {
         const result = await this.connectionTest.test(connection.tenant_id, connection.id);
-        if (result.status === 'ok' || result.status === 'untestable') {
+        // Only a rejected login is worth an email. Quota, rate limits, and
+        // provider hiccups are recorded in the dashboard snapshot but never
+        // alert, and they reset the streak — a later real failure starts fresh.
+        const attention = subscriptionNeedsAttention(result.status);
+        if (!attention) {
           this.consecutiveFailures.delete(connection.id);
           continue;
         }
         const streak = (this.consecutiveFailures.get(connection.id) ?? 0) + 1;
         this.consecutiveFailures.set(connection.id, streak);
-        const sent = await this.maybeAlert(connection, result.status, result.message, streak);
+        // Only attention-worthy results reach here (checked above), so the
+        // status is always a real failure kind by construction.
+        const failedStatus = result.status as 'needs_reconnect' | 'failed';
+        const sent = await this.maybeAlert(connection, failedStatus, result.message, streak);
         if (sent) alerted++;
       } catch (err) {
         this.logger.error(`Subscription health check failed for ${connection.id}: ${err}`);

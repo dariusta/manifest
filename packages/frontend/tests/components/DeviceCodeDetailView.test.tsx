@@ -250,8 +250,8 @@ describe('DeviceCodeDetailView — multi-key', () => {
     expect(screen.getByText('Accounts')).toBeDefined();
     expect(screen.getByText('Work')).toBeDefined();
     expect(screen.getByText('Personal')).toBeDefined();
-    expect(screen.getByRole('button', { name: 'Reconnect account Work' })).toBeDefined();
-    expect(screen.queryByRole('button', { name: 'Reconnect account Personal' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Sign in again for Work' })).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Sign in again for Personal' })).toBeDefined();
   });
 
   it('reconnects the named MiniMax account in its stored region', async () => {
@@ -281,7 +281,7 @@ describe('DeviceCodeDetailView — multi-key', () => {
       ];
       const { onUpdate } = renderMultiKeyMinimax(keys);
 
-      fireEvent.click(screen.getByRole('button', { name: 'Reconnect account Work' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in again for Work' }));
 
       await vi.waitFor(() => {
         expect(startMinimaxOAuth).toHaveBeenCalledWith('test-agent', {
@@ -310,7 +310,7 @@ describe('DeviceCodeDetailView — multi-key', () => {
     ];
     renderMultiKeyMinimax(keys);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reconnect account Work' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again for Work' }));
 
     const { toast } = await import('../../src/services/toast-store.js');
     await waitFor(() => {
@@ -323,7 +323,11 @@ describe('DeviceCodeDetailView — multi-key', () => {
     let resolveStart: (value: unknown) => void = () => {};
     const api = await import('../../src/services/api.js');
     const startMinimaxOAuth = api.startMinimaxOAuth as ReturnType<typeof vi.fn>;
-    startMinimaxOAuth.mockReturnValue(new Promise((resolve) => { resolveStart = resolve; }));
+    startMinimaxOAuth.mockReturnValue(
+      new Promise((resolve) => {
+        resolveStart = resolve;
+      }),
+    );
     const close = vi.fn();
     vi.spyOn(window, 'open').mockReturnValue({
       closed: false,
@@ -334,7 +338,7 @@ describe('DeviceCodeDetailView — multi-key', () => {
     const keys = [makeKey({ id: 'k1', label: 'Work' }), makeKey({ id: 'k2', label: 'Personal' })];
     const view = renderMultiKeyMinimax(keys);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reconnect account Work' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again for Work' }));
     await waitFor(() => expect(startMinimaxOAuth).toHaveBeenCalled());
     view.unmount();
     resolveStart({
@@ -361,7 +365,7 @@ describe('DeviceCodeDetailView — multi-key', () => {
     const keys = [makeKey({ id: 'k1', label: 'Work' }), makeKey({ id: 'k2', label: 'Personal' })];
     renderMultiKeyMinimax(keys);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reconnect account Work' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again for Work' }));
 
     await waitFor(() => expect(close).toHaveBeenCalled());
     expect(screen.getByText('Accounts')).toBeDefined();

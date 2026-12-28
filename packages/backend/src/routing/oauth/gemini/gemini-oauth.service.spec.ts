@@ -71,12 +71,17 @@ function createDiscovery(): { svc: ModelDiscoveryService; discoverModels: jest.M
 function createCodeAssist(onboard?: jest.Mock): {
   svc: CodeAssistClientService;
   onboard: jest.Mock;
+  loadAccount: jest.Mock;
 } {
   const onboardMock =
     onboard ?? jest.fn().mockResolvedValue({ projectId: 'proj-123', tierId: 'free-tier' });
+  const loadAccount = jest
+    .fn()
+    .mockResolvedValue({ currentTier: { id: 'free-tier' }, cloudaicompanionProject: 'proj-123' });
   return {
-    svc: { onboard: onboardMock } as unknown as CodeAssistClientService,
+    svc: { onboard: onboardMock, loadAccount } as unknown as CodeAssistClientService,
     onboard: onboardMock,
+    loadAccount,
   };
 }
 
@@ -281,7 +286,9 @@ describe('GeminiOauthService', () => {
       );
       const state = new URL(url).searchParams.get('state')!;
 
-      await expect(svc.exchangeCode(state, 'auth-code')).rejects.toThrow('That account was removed');
+      await expect(svc.exchangeCode(state, 'auth-code')).rejects.toThrow(
+        'That account was removed',
+      );
       expect(providerService.upsertProvider).not.toHaveBeenCalled();
     });
 
@@ -485,6 +492,28 @@ describe('GeminiOauthService', () => {
       expect(svc.getPendingCount()).toBe(1);
       svc.clearPendingState(state);
       expect(svc.getPendingCount()).toBe(0);
+    });
+  });
+
+  describe('probeAccount', () => {
+    it('reports a live account without burning a completion', async () => {
+      await expect(svc.probeAccount('access-1', 'proj-123')).resolves.toEqual({
+        ok: true,
+        projectId: 'proj-123',
+      });
+      expect(codeAssist.loadAccount).toHaveBeenCalledTimes(1);
+      expect(codeAssist.loadAccount.mock.calls[0][0]).toBe('access-1');
+      expect(codeAssist.loadAccount.mock.calls[0][1]).toMatchObject({
+        cloudaicompanionProject: 'proj-123',
+      });
+    });
+
+    it('reports a missing tier as a dead subscription', async () => {
+      codeAssist.loadAccount.mockResolvedValue({ currentTier: null });
+      await expect(svc.probeAccount('access-1')).resolves.toMatchObject({
+        ok: false,
+        httpStatus: null,
+      });
     });
   });
 });

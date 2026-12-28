@@ -15,7 +15,6 @@ import {
   getAgents,
   getCustomProviders,
   getProviders as getAgentProviders,
-  refreshProviderModels,
 } from '../../services/api.js';
 import {
   getProviders as getGlobalProviders,
@@ -48,7 +47,6 @@ import SubscriptionHealthBanner, {
   subscriptionIssue,
 } from '../../components/SubscriptionHealthBanner.jsx';
 import {
-  clearConnectionTestResult,
   connectionTestResult,
   rememberConnectionTestResult,
 } from '../../services/connection-test-store.js';
@@ -358,7 +356,6 @@ const ProviderConnectionsPage: Component<ProviderConnectionsPageProps> = (props)
     },
   );
   const healthById = createMemo(() => new Map((health() ?? []).map((r) => [r.connection_id, r])));
-  const [refreshingProvider, setRefreshingProvider] = createSignal<string | null>(null);
   onMount(() => {
     if (props.kind !== 'subscriptions') return;
     const timer = setInterval(() => {
@@ -520,35 +517,20 @@ const ProviderConnectionsPage: Component<ProviderConnectionsPageProps> = (props)
     return `${count} active ${count === 1 ? copy().activeSingular : copy().activePlural}`;
   };
 
-  const openModal = (providerId?: string) => {
+  const openModal = (providerId?: string, accountLabel?: string) => {
     setCustomProviderPrefill(null);
     // Deep-link with the page's auth type so the connection form opens in the
     // matching mode (e.g. the Subscriptions page opens the OAuth/subscription
     // flow rather than the API-key form for providers that support both).
-    setDeepLink(providerId ? { providerId, authType: copy().authType } : null);
+    // From the "needs attention" banner we also carry the account label so
+    // the modal can highlight exactly which saved login to sign in again.
+    setDeepLink(
+      providerId
+        ? { providerId, authType: copy().authType, ...(accountLabel ? { accountLabel } : {}) }
+        : null,
+    );
     void refetchModalProviders();
     setShowModal(true);
-  };
-
-  const refreshSubscriptionModels = async (providerId: string) => {
-    if (!firstAgentName() || refreshingProvider()) return;
-    setRefreshingProvider(providerId);
-    try {
-      const result = await refreshProviderModels(firstAgentName(), providerId, 'subscription');
-      if (!result.ok) {
-        toast.error(result.error ?? 'Could not refresh models');
-        return;
-      }
-      for (const row of connectedRows()) {
-        if (row.summary.provider === providerId) clearConnectionTestResult(row.connection.id);
-      }
-      toast.success('Subscription models refreshed');
-      refetchGlobalProviders();
-    } catch {
-      // fetchMutate already reports the error.
-    } finally {
-      setRefreshingProvider(null);
-    }
   };
 
   // Deep-link support: visiting a provider page with ?add=true auto-opens the
@@ -623,13 +605,10 @@ const ProviderConnectionsPage: Component<ProviderConnectionsPageProps> = (props)
           rows={connectedRows().map((row) => ({ ...row, provider: row.summary.provider }))}
           health={healthById()}
           canManage={!!firstAgentName()}
-          refreshingProvider={refreshingProvider()}
-          onManage={(provider, result?: ConnectionTestResult) => {
+          onManage={(provider: string, result?: ConnectionTestResult, accountLabel?: string) => {
             if (result) rememberConnectionTestResult(result);
-            openModal(provider);
+            openModal(provider, accountLabel);
           }}
-          onRefresh={(provider) => void refreshSubscriptionModels(provider)}
-          onViewDetails={(id) => navigate(`/providers/connections/${id}`)}
         />
       </Show>
 
@@ -870,15 +849,7 @@ const ProviderConnectionsPage: Component<ProviderConnectionsPageProps> = (props)
                             }
                             fallback={<StatusBadge active={row.connection.is_active} />}
                           >
-                            {(issue) => (
-                              <span class="subscription-health-badge">
-                                {issue().status === 'needs_reconnect'
-                                  ? 'Needs relink'
-                                  : issue().status === 'refresh'
-                                    ? 'Needs refresh'
-                                    : 'Connection issue'}
-                              </span>
-                            )}
+                            <span class="subscription-health-badge">Needs sign-in</span>
                           </Show>
                         </td>
                         <td>

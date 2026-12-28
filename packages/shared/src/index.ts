@@ -165,6 +165,8 @@ export {
   getSubscriptionCapabilities,
 } from './subscription';
 export type { SubscriptionCapabilities, SubscriptionProviderConfig } from './subscription';
+export { subscriptionNeedsAttention } from './subscription-attention';
+export type { AttentionStatus } from './subscription-attention';
 export type {
   PlaygroundMetrics,
   PlaygroundRunResult,

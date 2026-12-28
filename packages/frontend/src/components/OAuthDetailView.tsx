@@ -58,7 +58,57 @@ interface Props {
   addKeyOpen?: Accessor<boolean>;
   setAddKeyOpen?: Setter<boolean>;
   activeKeys?: Accessor<RoutingProvider[]>;
+  /** Account the "needs attention" banner sent the user here to fix. */
+  relinkLabel?: string | null;
 }
+
+interface CallbackPasteFieldProps {
+  busy: Accessor<boolean>;
+  placeholder: () => string;
+  url: Accessor<string>;
+  setUrl: Setter<string>;
+  error: Accessor<string | null>;
+  setError: Setter<string | null>;
+  onSubmit: () => void;
+}
+
+/**
+ * Manual callback entry. A hosted dashboard has nothing listening on the
+ * loopback callback port, so pasting the redirected URL is often the only
+ * way to finish a sign-in, and it has to stay available while reconnecting.
+ */
+const CallbackPasteField: Component<CallbackPasteFieldProps> = (props) => (
+  <div class="provider-detail__field" style="margin-top: 12px;">
+    <input
+      type="text"
+      class="provider-detail__input"
+      classList={{ 'provider-detail__input--error': !!props.error() }}
+      autocomplete="off"
+      placeholder={props.placeholder()}
+      value={props.url()}
+      onInput={(e) => {
+        props.setUrl(e.currentTarget.value);
+        props.setError(null);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') props.onSubmit();
+      }}
+    />
+    <Show when={props.error()}>
+      <div class="provider-detail__error">{props.error()}</div>
+    </Show>
+    <button
+      class="btn btn--primary btn--sm provider-detail__action"
+      style="margin-top: 8px;"
+      disabled={props.busy() || !props.url().trim()}
+      onClick={props.onSubmit}
+    >
+      <Show when={!props.busy()} fallback={<span class="spinner" />}>
+        Connect
+      </Show>
+    </button>
+  </div>
+);
 
 const OAuthDetailView: Component<Props> = (props) => {
   const [pasteFlowActive, setPasteFlowActive] = createSignal(false);
@@ -381,36 +431,15 @@ const OAuthDetailView: Component<Props> = (props) => {
               shows. If your browser lands on a callback URL, paste that URL instead.
             </p>
           </Show>
-          <div class="provider-detail__field" style="margin-top: 12px;">
-            <input
-              type="text"
-              class="provider-detail__input"
-              classList={{ 'provider-detail__input--error': !!pasteError() }}
-              autocomplete="off"
-              placeholder={callbackPlaceholder()}
-              value={pasteUrl()}
-              onInput={(e) => {
-                setPasteUrl(e.currentTarget.value);
-                setPasteError(null);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') handlePasteSubmit();
-              }}
-            />
-            <Show when={pasteError()}>
-              <div class="provider-detail__error">{pasteError()}</div>
-            </Show>
-            <button
-              class="btn btn--primary btn--sm provider-detail__action"
-              style="margin-top: 8px;"
-              disabled={props.busy() || !pasteUrl().trim()}
-              onClick={handlePasteSubmit}
-            >
-              <Show when={!props.busy()} fallback={<span class="spinner" />}>
-                Connect
-              </Show>
-            </button>
-          </div>
+          <CallbackPasteField
+            busy={props.busy}
+            placeholder={callbackPlaceholder}
+            url={pasteUrl}
+            setUrl={setPasteUrl}
+            error={pasteError}
+            setError={setPasteError}
+            onSubmit={handlePasteSubmit}
+          />
         </Show>
         <Show when={addingAccount()}>
           <button
@@ -423,10 +452,40 @@ const OAuthDetailView: Component<Props> = (props) => {
         </Show>
       </Show>
       <Show when={showConnectedFlow()}>
+        {/* Without a loopback listener a reconnect can only finish by paste. */}
+        <Show when={reconnectLabel()}>
+          <div class="provider-detail__field">
+            <p class="provider-detail__hint">
+              If the sign-in window did not close on its own, paste the callback URL from its
+              address bar here.
+            </p>
+          </div>
+          <CallbackPasteField
+            busy={props.busy}
+            placeholder={callbackPlaceholder}
+            url={pasteUrl}
+            setUrl={setPasteUrl}
+            error={pasteError}
+            setError={setPasteError}
+            onSubmit={handlePasteSubmit}
+          />
+        </Show>
         {/* Multi-key list */}
         <Show when={isMultiKey()}>
           <div class="provider-detail__field">
             <label class="provider-detail__label">Accounts</label>
+            <Show when={props.relinkLabel}>
+              <p class="provider-detail__hint">
+                “{props.relinkLabel}” needs to be signed in again. Use its Sign in again button
+                below — the account stays in place.
+              </p>
+            </Show>
+            <Show when={!props.relinkLabel}>
+              <p class="provider-detail__hint">
+                Signing in again updates that account's saved login — harnesses using it keep
+                working.
+              </p>
+            </Show>
             <ul
               role="list"
               aria-label={`OAuth accounts for ${props.provDef.name}`}
@@ -458,6 +517,7 @@ const OAuthDetailView: Component<Props> = (props) => {
                             label={k.label}
                             busy={props.busy()}
                             always
+                            relinkLabel={props.relinkLabel ?? undefined}
                             onReconnect={(label) => void handleOAuthLogin(label)}
                           />
                           <button
@@ -549,6 +609,24 @@ const OAuthDetailView: Component<Props> = (props) => {
               Connected via {props.provDef.subscriptionLabel ?? 'subscription'}
             </span>
           </div>
+          <Show when={props.activeKeys?.()?.[0]}>
+            {(key) => (
+              <div class="provider-detail__field">
+                <p class="provider-detail__hint">
+                  Signing in again updates this account's saved login — harnesses using it keep
+                  working.
+                </p>
+                <ReconnectAccountButton
+                  connectionId={key().id}
+                  label={key().label}
+                  busy={props.busy()}
+                  always
+                  relinkLabel={props.relinkLabel ?? undefined}
+                  onReconnect={(label) => void handleOAuthLogin(label)}
+                />
+              </div>
+            )}
+          </Show>
           <div class="provider-detail__footer">
             <button
               class="btn btn--outline provider-detail__disconnect"
